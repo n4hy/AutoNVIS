@@ -3,7 +3,8 @@ project(autonvis_python_bindings)
 
 # Find Python and pybind11
 find_package(Python3 COMPONENTS Interpreter Development REQUIRED)
-find_package(pybind11 CONFIG)
+# Versions before 2.12 crash with NumPy 2.x
+find_package(pybind11 3.0.0 CONFIG)
 
 # If pybind11 is not found, try to fetch it
 if(NOT pybind11_FOUND)
@@ -12,7 +13,7 @@ if(NOT pybind11_FOUND)
     FetchContent_Declare(
         pybind11
         GIT_REPOSITORY https://github.com/pybind/pybind11.git
-        GIT_TAG v2.11.1
+        GIT_TAG v3.0.2
     )
     FetchContent_MakeAvailable(pybind11)
 endif()
