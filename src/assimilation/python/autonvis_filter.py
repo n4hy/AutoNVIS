@@ -42,7 +42,7 @@ class AutoNVISFilter:
         beta: float = 2.0,
         kappa: float = 0.0,
         uncertainty_threshold: float = 1e12,
-        localization_radius_km: float = 500.0
+        localization_radius_km: Optional[float] = 500.0
     ):
         """
         Initialize Auto-NVIS filter
@@ -55,7 +55,8 @@ class AutoNVISFilter:
             beta: UKF parameter for distribution (2 = Gaussian optimal)
             kappa: UKF parameter (0 or 3-L typical)
             uncertainty_threshold: trace(P) threshold for smoother activation
-            localization_radius_km: Gaspari-Cohn localization radius
+            localization_radius_km: Gaspari-Cohn localization radius, or None
+                to keep the full covariance
         """
         # Grid dimensions
         self.n_lat = n_lat
@@ -96,6 +97,11 @@ class AutoNVISFilter:
 
         # Physics model (will be set during initialization)
         self.physics_model = None
+        self.correlation_time = None
+
+        # Background the state relaxes to between observations
+        self.background_state = None
+        self.background_sqrt_cov = None
 
         # State history for smoother (if enabled)
         self.state_history = []
@@ -124,8 +130,10 @@ class AutoNVISFilter:
             lat_grid: Latitude grid (degrees)
             lon_grid: Longitude grid (degrees)
             alt_grid: Altitude grid (km)
-            initial_state: Initial state vector (numpy array)
-            initial_sqrt_cov: Initial square-root covariance (numpy array)
+            initial_state: Initial state vector (numpy array). Also the
+                background the state relaxes to until predict() is given another
+            initial_sqrt_cov: Initial square-root covariance (numpy array). Also
+                the uncertainty of the background
             correlation_time: Gauss-Markov correlation time (seconds)
             process_noise_std: Process noise standard deviation
         """
@@ -140,11 +148,14 @@ class AutoNVISFilter:
             process_noise_std=process_noise_std
         )
         self.filter.set_physics_model(self.physics_model)
+        self.correlation_time = correlation_time
+        self.background_state = np.array(initial_state, dtype=float)
+        self.background_sqrt_cov = np.array(initial_sqrt_cov, dtype=float)
 
         # Configure localization with grid
         localization_config = srukf.LocalizationConfig()
-        localization_config.enabled = True
-        localization_config.radius_km = self.localization_radius_km
+        localization_config.enabled = self.localization_radius_km is not None
+        localization_config.radius_km = self.localization_radius_km or 0.0
         localization_config.precompute = True
 
         self.filter.set_localization_config(
@@ -202,17 +213,38 @@ class AutoNVISFilter:
         # Only activate when uncertainty is high
         # Low uncertainty → filter is confident, skip smoother computation
         sqrt_cov = self.filter.get_sqrt_cov()
-        trace_P = np.sum(sqrt_cov.diagonal() ** 2)
+        trace_P = np.sum(sqrt_cov ** 2)
 
         return trace_P > self.uncertainty_threshold
 
-    def predict(self, dt: float):
+    def predict(
+        self,
+        dt: float,
+        background_state: Optional[np.ndarray] = None,
+        background_sqrt_cov: Optional[np.ndarray] = None
+    ):
         """
-        Predict step: propagate state forward in time
+        Predict step: relax the state toward the background
+
+        The deviation from the background shrinks by exp(-dt / correlation_time)
+        and the uncertainty grows back toward the background's own.
 
         Args:
             dt: Time step (seconds)
+            background_state: Background at the end of the step (default: unchanged)
+            background_sqrt_cov: Its square-root covariance (default: unchanged)
         """
+        if self.background_state is not None:
+            previous = self.background_state
+            if background_state is not None:
+                self.background_state = np.array(background_state, dtype=float)
+            if background_sqrt_cov is not None:
+                self.background_sqrt_cov = np.array(background_sqrt_cov, dtype=float)
+            self.physics_model.set_background(previous, self.background_state)
+            phi = np.exp(-dt / self.correlation_time)
+            self.filter.set_process_noise(
+                np.sqrt(1.0 - phi**2) * self.background_sqrt_cov
+            )
         self.filter.predict(dt)
         self.cycle_count += 1
 
@@ -316,6 +348,16 @@ class AutoNVISFilter:
 
         return ne_grid
 
+    def get_sigma_grid(self) -> np.ndarray:
+        """
+        Get the 1-sigma uncertainty of the electron density grid
+
+        Returns:
+            3D array (n_lat × n_lon × n_alt) of standard deviations (el/m³)
+        """
+        sigma = np.linalg.norm(self.filter.get_sqrt_cov(), axis=1)
+        return sigma[:-1].reshape(self.n_lat, self.n_lon, self.n_alt)
+
     def get_effective_ssn(self) -> float:
         """
         Get effective sunspot number
@@ -333,7 +375,7 @@ class AutoNVISFilter:
             trace(P)
         """
         sqrt_cov = self.filter.get_sqrt_cov()
-        return np.sum(sqrt_cov.diagonal() ** 2)
+        return np.sum(sqrt_cov ** 2)
 
     def get_statistics(self) -> Dict[str, Any]:
         """

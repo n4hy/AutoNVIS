@@ -61,8 +61,8 @@ class NTRIPClient:
         self._session: Optional[aiohttp.ClientSession] = None
         self._response: Optional[aiohttp.ClientResponse] = None
         self._connected = False
-        self._reconnect_delay = 5  # seconds
-        self._max_reconnect_attempts = 5
+        self._reconnect_delay = 5  # seconds, doubled after each failure
+        self._max_reconnect_delay = 60  # seconds
 
     def _build_request_headers(self) -> Dict[str, str]:
         """
@@ -216,49 +216,38 @@ class NTRIPClient:
         """
         Continuously read NTRIP stream and process with callback
 
+        Keeps reconnecting for as long as it runs, so that a caster outage of
+        any length ends when the caster comes back.
+
         Args:
             callback: Function to process each data chunk
             chunk_size: Number of bytes to read per chunk
         """
-        reconnect_attempt = 0
+        delay = 0
 
         while True:
-            # Connect if not connected
             if not self._connected:
-                if reconnect_attempt >= self._max_reconnect_attempts:
-                    self.logger.error(
-                        f"Max reconnection attempts ({self._max_reconnect_attempts}) reached"
+                if delay > 0:
+                    await self.disconnect()
+                    self.logger.warning(
+                        f"No data from {self.mountpoint}, reconnecting in {delay} s"
                     )
-                    break
-
-                if reconnect_attempt > 0:
-                    self.logger.info(
-                        f"Reconnection attempt {reconnect_attempt}/{self._max_reconnect_attempts}"
-                    )
-                    await asyncio.sleep(self._reconnect_delay)
-
-                connected = await self.connect()
-
-                if not connected:
-                    reconnect_attempt += 1
+                    await asyncio.sleep(delay)
+                delay = min(
+                    max(delay * 2, self._reconnect_delay), self._max_reconnect_delay
+                )
+                if not await self.connect():
                     continue
 
-                reconnect_attempt = 0  # Reset on successful connection
+            chunk = await self.read_data(chunk_size)
+            if chunk is None:
+                continue
+            delay = self._reconnect_delay
 
-            # Read data from stream
             try:
-                chunk = await self.read_data(chunk_size)
-
-                if chunk is None:
-                    # Connection lost, will reconnect on next iteration
-                    continue
-
-                # Process data with callback
                 callback(chunk)
-
             except Exception as e:
                 self.logger.error(f"Error processing NTRIP data: {e}", exc_info=True)
-                self._connected = False
 
     @property
     def is_connected(self) -> bool:

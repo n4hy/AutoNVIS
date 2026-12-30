@@ -23,6 +23,7 @@ find_package(Eigen3 REQUIRED)
 # Include parent directory
 include_directories(${CMAKE_CURRENT_SOURCE_DIR}/..)
 include_directories(${CMAKE_CURRENT_SOURCE_DIR}/../include)
+include_directories(${CMAKE_CURRENT_SOURCE_DIR}/../../propagation/include)
 
 # Source files from parent autonvis_assimilation library
 set(SRUKF_SOURCES
@@ -31,7 +32,9 @@ set(SRUKF_SOURCES
     ../src/sigma_points.cpp
     ../src/cholesky_update.cpp
     ../src/observation_model.cpp
+    ../src/nvis_observation_model.cpp
     ../models/gauss_markov.cpp
+    ../../propagation/src/ray_tracer_3d.cpp
 )
 
 # Create Python module
@@ -42,6 +45,12 @@ pybind11_add_module(autonvis_srukf
 
 # Link against Eigen
 target_link_libraries(autonvis_srukf PRIVATE Eigen3::Eigen)
+
+find_package(OpenMP)
+if(OpenMP_CXX_FOUND)
+    target_link_libraries(autonvis_srukf PRIVATE OpenMP::OpenMP_CXX)
+    target_compile_definitions(autonvis_srukf PRIVATE HAVE_OPENMP)
+endif()
 
 # Set C++ standard
 target_compile_features(autonvis_srukf PRIVATE cxx_std_17)

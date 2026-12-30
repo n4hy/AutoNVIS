@@ -60,6 +60,17 @@ public:
     void from_vector(const Eigen::VectorXd& vec);
 
     /**
+     * @brief Convert from vector representation without the physical bounds
+     *
+     * For sigma points. They carry the uncertainty as differences from the mean,
+     * and the unscented weights magnify any one-sided change by about 1/alpha,
+     * so clamping them biases the mean. Bounds are applied to the mean itself.
+     *
+     * @param vec State vector
+     */
+    void from_vector_unconstrained(const Eigen::VectorXd& vec);
+
+    /**
      * @brief Get electron density at grid point
      * @param i_lat Latitude index
      * @param i_lon Longitude index

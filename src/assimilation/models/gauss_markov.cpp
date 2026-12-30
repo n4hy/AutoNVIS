@@ -5,7 +5,7 @@
 
 #include "physics_model.hpp"
 #include <cmath>
-#include <random>
+#include <stdexcept>
 
 namespace autonvis {
 
@@ -18,6 +18,20 @@ GaussMarkovModel::GaussMarkovModel(
 {
 }
 
+void GaussMarkovModel::set_background(
+    const Eigen::VectorXd& background_from,
+    const Eigen::VectorXd& background_to
+) {
+    if (background_from.size() != background_to.size()) {
+        throw std::invalid_argument("background dimension mismatch");
+    }
+    if ((background_from.array() <= 0.0).any()) {
+        throw std::invalid_argument("background must be positive");
+    }
+    background_from_ = background_from;
+    background_to_ = background_to;
+}
+
 double GaussMarkovModel::correlation_coefficient(double dt) const {
     return std::exp(-dt / correlation_time_);
 }
@@ -27,23 +41,22 @@ void GaussMarkovModel::propagate(
     double dt,
     StateVector& state_out
 ) const {
-    // Gauss-Markov model: x(t+dt) = φ * x(t) + w
-    // where φ = exp(-dt/τ) and w ~ N(0, Q)
+    const Eigen::VectorXd x_in = state_in.to_vector();
+    if (background_from_.size() == 0) {
+        state_out.from_vector_unconstrained(x_in);
+        return;
+    }
+    if (background_from_.size() != x_in.size()) {
+        throw std::invalid_argument("background dimension mismatch");
+    }
 
     const double phi = correlation_coefficient(dt);
-
-    // Convert to vector
-    Eigen::VectorXd x_in = state_in.to_vector();
-
-    // Apply correlation
-    Eigen::VectorXd x_out = phi * x_in;
-
-    // Add process noise (simplified - would use proper covariance)
-    // For now, just maintain the state with correlation
-    // Process noise is added separately in SR-UKF
+    const Eigen::ArrayXd ratio = x_in.array() / background_from_.array();
+    const Eigen::VectorXd x_out =
+        (background_to_.array() * (1.0 + phi * (ratio - 1.0))).matrix();
 
     // Convert back to state
-    state_out.from_vector(x_out);
+    state_out.from_vector_unconstrained(x_out);
 }
 
 } // namespace autonvis

@@ -84,8 +84,6 @@ void SquareRootUKF::predict(double dt) {
         throw std::runtime_error("Physics model not set");
     }
 
-    const size_t dim = state_mean_.dimension();
-
     // 1. Generate sigma points from current state
     Eigen::VectorXd mean_vec = state_mean_.to_vector();
     std::vector<Eigen::VectorXd> sigma_points;
@@ -103,9 +101,7 @@ void SquareRootUKF::predict(double dt) {
         sigma_gen_.compute_sqrt_cov(propagated_points, predicted_mean);
 
     // 5. Add process noise via QR decomposition
-    Eigen::MatrixXd stacked = stack_matrices(predicted_sqrt_cov, process_sqrt_cov_);
-    Eigen::MatrixXd R = qr_decomposition(stacked.transpose());
-    predicted_sqrt_cov = R.transpose().block(0, 0, dim, dim);
+    predicted_sqrt_cov = combine_sqrt(predicted_sqrt_cov, process_sqrt_cov_);
 
     // 6. Update state
     state_mean_.from_vector(predicted_mean);
@@ -134,8 +130,11 @@ void SquareRootUKF::update(
 ) {
     auto start = std::chrono::high_resolution_clock::now();
 
-    const size_t dim = state_mean_.dimension();
     const size_t obs_dim = obs_model.obs_dimension();
+    if (observations.size() != static_cast<Eigen::Index>(obs_dim) ||
+        obs_sqrt_cov.rows() != static_cast<Eigen::Index>(obs_dim)) {
+        throw std::invalid_argument("observation dimension mismatch");
+    }
 
     // 1. Generate sigma points from predicted state
     Eigen::VectorXd mean_vec = state_mean_.to_vector();
@@ -153,9 +152,7 @@ void SquareRootUKF::update(
     Eigen::MatrixXd S_yy = sigma_gen_.compute_sqrt_cov(predicted_obs, obs_mean);
 
     // Add observation noise
-    Eigen::MatrixXd stacked_obs = stack_matrices(S_yy, obs_sqrt_cov);
-    Eigen::MatrixXd R_obs = qr_decomposition(stacked_obs.transpose());
-    S_yy = R_obs.transpose().block(0, 0, obs_dim, obs_dim);
+    S_yy = combine_sqrt(S_yy, obs_sqrt_cov);
 
     // 5. Compute cross-covariance P_xy
     Eigen::MatrixXd P_xy = compute_cross_covariance(
@@ -180,9 +177,11 @@ void SquareRootUKF::update(
         // For now, we apply to the state covariance update.)
     }
 
-    // 6. Compute Kalman gain K = P_xy * inv(S_yy^T * S_yy)
-    // Solve: S_yy^T * S_yy * K^T = P_xy^T
-    Eigen::MatrixXd K = (S_yy.transpose() * S_yy).lu().solve(P_xy.transpose()).transpose();
+    // 6. Compute Kalman gain K = P_xy * inv(S_yy * S_yy^T)
+    // S_yy is lower triangular, so solve S_yy * (S_yy^T * K^T) = P_xy^T
+    const Eigen::MatrixXd half = S_yy.triangularView<Eigen::Lower>().solve(P_xy.transpose());
+    const Eigen::MatrixXd K =
+        S_yy.transpose().triangularView<Eigen::Upper>().solve(half).transpose();
 
     // 7. Update state mean
     Eigen::VectorXd innovation = observations - obs_mean;
@@ -192,12 +191,18 @@ void SquareRootUKF::update(
     double nis = compute_nis(innovation, S_yy);
     stats_.last_nis = nis;
 
+    // A consistent filter has E[NIS] = obs_dim, so the ratio is comparable
+    // between updates with different numbers of observations
+    const double nis_ratio = nis / static_cast<double>(obs_dim);
+
     // Update average NIS with exponential smoothing
     if (stats_.update_count == 0) {
         stats_.avg_nis = nis;
+        avg_nis_ratio_ = nis_ratio;
     } else {
         const double alpha = 0.95;  // Smoothing factor
         stats_.avg_nis = alpha * stats_.avg_nis + (1.0 - alpha) * nis;
+        avg_nis_ratio_ = alpha * avg_nis_ratio_ + (1.0 - alpha) * nis_ratio;
     }
 
     // Detect divergence (NIS significantly larger than expected)
@@ -274,7 +279,7 @@ void SquareRootUKF::propagate_sigma_points(
     #endif
     for (size_t i = 0; i < n_points; ++i) {
         StateVector state_in(n_lat_, n_lon_, n_alt_);
-        state_in.from_vector(sigma_points[i]);
+        state_in.from_vector_unconstrained(sigma_points[i]);
 
         StateVector state_out(n_lat_, n_lon_, n_alt_);
         physics_model_->propagate(state_in, dt, state_out);
@@ -297,7 +302,7 @@ void SquareRootUKF::predict_observations(
     #endif
     for (size_t i = 0; i < n_points; ++i) {
         StateVector state(n_lat_, n_lon_, n_alt_);
-        state.from_vector(sigma_points[i]);
+        state.from_vector_unconstrained(sigma_points[i]);
 
         predicted_obs[i] = obs_model.forward(state);
     }
@@ -311,21 +316,31 @@ Eigen::MatrixXd SquareRootUKF::compute_cross_covariance(
 ) const {
     const size_t n_points = sigma_points.size();
     const size_t L = (n_points - 1) / 2;
-    const size_t state_dim = state_mean.size();
-    const size_t obs_dim = obs_mean.size();
 
     const Eigen::VectorXd weights = sigma_gen_.get_cov_weights(L);
 
-    Eigen::MatrixXd P_xy = Eigen::MatrixXd::Zero(state_dim, obs_dim);
-
+    Eigen::MatrixXd state_dev(state_mean.size(), n_points);
+    Eigen::MatrixXd weighted_obs_dev(obs_mean.size(), n_points);
     for (size_t i = 0; i < n_points; ++i) {
-        const Eigen::VectorXd state_dev = sigma_points[i] - state_mean;
-        const Eigen::VectorXd obs_dev = predicted_obs[i] - obs_mean;
-
-        P_xy += weights(i) * state_dev * obs_dev.transpose();
+        state_dev.col(i) = sigma_points[i] - state_mean;
+        weighted_obs_dev.col(i) = weights(i) * (predicted_obs[i] - obs_mean);
     }
 
-    return P_xy;
+    return state_dev * weighted_obs_dev.transpose();
+}
+
+std::pair<Eigen::VectorXd, Eigen::VectorXd> SquareRootUKF::predict_observation_stats(
+    const ObservationModel& obs_model
+) const {
+    std::vector<Eigen::VectorXd> sigma_points;
+    sigma_gen_.generate(state_mean_.to_vector(), state_sqrt_cov_, sigma_points);
+
+    std::vector<Eigen::VectorXd> predicted_obs;
+    predict_observations(sigma_points, obs_model, predicted_obs);
+
+    const Eigen::VectorXd mean = sigma_gen_.compute_mean(predicted_obs);
+    const Eigen::MatrixXd S_yy = sigma_gen_.compute_sqrt_cov(predicted_obs, mean);
+    return {mean, S_yy.rowwise().norm()};
 }
 
 bool SquareRootUKF::verify_stability() const {
@@ -394,15 +409,9 @@ void SquareRootUKF::apply_adaptive_inflation() {
     }
 
     // Compute adaptive inflation factor based on innovation consistency
-    // If filter is consistent, avg_nis ≈ obs_dim
-    // If avg_nis > obs_dim, filter is underestimating uncertainty → increase inflation
-    // If avg_nis < obs_dim, filter may be overestimating uncertainty → decrease inflation
-
-    // Use exponential moving average of NIS for stability
-    const double ratio = stats_.avg_nis / std::max(1.0, stats_.avg_nis - stats_.last_nis + 1.0);
-
-    // Target inflation to bring NIS ratio closer to 1.0
-    const double target_inflation = std::sqrt(std::max(1.0, ratio));
+    // If filter is consistent, the averaged NIS / obs_dim is about 1
+    // Above 1 the filter is underestimating uncertainty → increase inflation
+    const double target_inflation = std::sqrt(std::max(1.0, avg_nis_ratio_));
 
     // Smooth inflation factor with exponential averaging
     const double new_inflation =

@@ -7,10 +7,12 @@ to messages via RabbitMQ, abstracting the underlying implementation details.
 
 import json
 import pika
+import threading
 import time
-from typing import Callable, Dict, Any, Optional
+from typing import Callable, Dict, Any, List, NamedTuple, Optional
 from dataclasses import dataclass, asdict
 from datetime import datetime, timezone
+from .config import AutoNVISConfig, get_config
 from .logging_config import ServiceLogger
 
 
@@ -133,24 +135,29 @@ class MessageQueueClient:
             data=data
         )
 
+        body = message.to_json()
+
         try:
-            self.channel.basic_publish(
-                exchange=self.exchange,
-                routing_key=topic,
-                body=message.to_json(),
-                properties=pika.BasicProperties(
-                    delivery_mode=2,  # Persistent
-                    content_type='application/json'
-                )
-            )
-
-            self.logger.debug(f"Published message to {topic}", extra={'topic': topic})
-
-        except Exception as e:
-            self.logger.error(f"Failed to publish message to {topic}: {e}", exc_info=True)
-            # Attempt to reconnect
+            self._send(topic, body)
+        except pika.exceptions.AMQPError as e:
+            # RabbitMQ closes a connection that has been quiet for longer than
+            # the heartbeat, which a 15-minute cycle always is
+            self.logger.warning(f"Reconnecting to publish to {topic}: {e!r}")
             self._connect()
-            raise
+            self._send(topic, body)
+
+        self.logger.debug(f"Published message to {topic}", extra={'topic': topic})
+
+    def _send(self, topic: str, body: str):
+        self.channel.basic_publish(
+            exchange=self.exchange,
+            routing_key=topic,
+            body=body,
+            properties=pika.BasicProperties(
+                delivery_mode=2,  # Persistent
+                content_type='application/json'
+            )
+        )
 
     def subscribe(
         self,
@@ -186,6 +193,15 @@ class MessageQueueClient:
         def on_message(ch, method, properties, body):
             try:
                 message = Message.from_json(body.decode('utf-8'))
+            except (ValueError, TypeError) as e:
+                # It will never parse, so requeueing would repeat it forever
+                self.logger.warning(
+                    f"Dropping unreadable message on {method.routing_key}: {e}"
+                )
+                ch.basic_nack(delivery_tag=method.delivery_tag, requeue=False)
+                return
+
+            try:
                 callback(message)
                 ch.basic_ack(delivery_tag=method.delivery_tag)
 
@@ -219,6 +235,116 @@ class MessageQueueClient:
         if self.connection and not self.connection.is_closed:
             self.connection.close()
             self.logger.info("Closed RabbitMQ connection")
+
+
+def create_mq_client(config: Optional[AutoNVISConfig] = None) -> MessageQueueClient:
+    """
+    Connect to the message queue the configuration names
+
+    A client must only be used from one thread at a time, so every thread that
+    publishes or consumes needs its own.
+
+    Args:
+        config: System configuration (default: get_config())
+
+    Returns:
+        Connected client
+    """
+    services = (config or get_config()).services
+    return MessageQueueClient(
+        host=services.rabbitmq_host,
+        port=services.rabbitmq_port,
+        username=services.rabbitmq_user,
+        password=services.rabbitmq_password,
+        vhost=services.rabbitmq_vhost
+    )
+
+
+class Subscription(NamedTuple):
+    """One topic a QueueConsumer listens to"""
+    topic_pattern: str
+    callback: Callable[[Message], None]
+    # Without a name the queue only exists while connected, so nothing piles up
+    # in it while the consumer is down
+    queue_name: Optional[str] = None
+
+
+class QueueConsumer:
+    """
+    Consumes topics in a background thread, on a connection of its own
+
+    Reconnects and subscribes again whenever the connection is lost.
+    """
+
+    RETRY_DELAY_SEC = 5.0
+
+    def __init__(
+        self,
+        name: str,
+        subscriptions: List[Subscription],
+        connect: Callable[[], MessageQueueClient] = create_mq_client
+    ):
+        """
+        Initialize queue consumer
+
+        Args:
+            name: Thread name, for the logs
+            subscriptions: Topics to consume
+            connect: Creates the client this consumer uses
+        """
+        self.name = name
+        self.subscriptions = subscriptions
+        self.connect = connect
+        self.logger = ServiceLogger("message_queue", name)
+        self.connected = threading.Event()
+        self._client: Optional[MessageQueueClient] = None
+        self._stopping = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+
+    def start(self):
+        """Start consuming"""
+        self._thread = threading.Thread(target=self._run, daemon=True, name=self.name)
+        self._thread.start()
+
+    def stop(self, timeout: float = 5.0):
+        """
+        Stop consuming
+
+        Args:
+            timeout: Longest time to wait for the thread (seconds)
+        """
+        self._stopping.set()
+        client = self._client
+        if client is not None and client.connection is not None:
+            try:
+                client.connection.add_callback_threadsafe(client.stop_consuming)
+            except pika.exceptions.AMQPError:
+                pass  # already disconnected
+        if self._thread is not None:
+            self._thread.join(timeout)
+
+    def _run(self):
+        while not self._stopping.is_set():
+            try:
+                self._client = self.connect()
+                for subscription in self.subscriptions:
+                    self._client.subscribe(*subscription)
+                self.connected.set()
+                self._client.start_consuming()
+            except Exception as e:
+                self.logger.error(f"{self.name} lost the message queue: {e!r}")
+            finally:
+                self.connected.clear()
+                self._close()
+            self._stopping.wait(self.RETRY_DELAY_SEC)
+
+    def _close(self):
+        try:
+            if self._client is not None:
+                self._client.close()
+        except Exception as e:
+            self.logger.debug(f"Error closing connection: {e!r}")
+        self._client = None
 
 
 # Topic naming conventions

@@ -6,19 +6,19 @@ Triggers data assimilation, ray tracing, and output generation in sequence.
 """
 
 import asyncio
-from datetime import datetime, timedelta
-from typing import Optional, Dict, Any, Tuple
+import uuid
+from datetime import datetime, timezone
+from typing import Dict, Any
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.interval import IntervalTrigger
 import sys
 from pathlib import Path
-import numpy as np
 
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
 from src.common.config import get_config
 from src.common.logging_config import ServiceLogger, MetricsLogger
-from src.common.message_queue import MessageQueueClient, Topics
+from src.common.message_queue import MessageQueueClient, Topics, create_mq_client
 from .grid_subscriber import GridSubscriber
 
 
@@ -56,9 +56,10 @@ class SystemOrchestrator:
         Args:
             cycle_interval_sec: Update cycle interval (seconds)
             max_cycle_duration_sec: Maximum allowed cycle duration (seconds)
-            mq_client: Message queue client
+            mq_client: Message queue client for publishing
         """
         config = get_config()
+        self.assimilation_timeout = config.assimilation.cycle_timeout_sec
 
         self.cycle_interval = cycle_interval_sec or config.supervisor.update_cycle_sec
         self.max_cycle_duration = max_cycle_duration_sec or config.supervisor.max_cycle_duration_sec
@@ -84,19 +85,21 @@ class SystemOrchestrator:
 
         # Propagation service (initialized on demand)
         self.propagation_service = None
-        self._ne_grid_cache = None  # Cache for latest Ne grid from filter
 
         # Grid subscriber (starts background thread if MQ client available)
         self.grid_subscriber = None
         if self.mq_client:
-            self.grid_subscriber = GridSubscriber(self.mq_client)
-            self.grid_subscriber.start()
-            self.logger.info("Grid subscriber started")
+            self._start_grid_subscriber()
 
         self.logger.info(
             f"Orchestrator initialized: cycle={self.cycle_interval}s, "
             f"max_duration={self.max_cycle_duration}s"
         )
+
+    def _start_grid_subscriber(self):
+        # It consumes in its own thread, so it must not share self.mq_client
+        self.grid_subscriber = GridSubscriber()
+        self.grid_subscriber.start()
 
     async def trigger_snapshot(self) -> bool:
         """
@@ -117,20 +120,49 @@ class SystemOrchestrator:
 
     async def invoke_assimilation(self) -> bool:
         """
-        Invoke SR-UKF assimilation step
+        Request a cycle from the assimilation service and wait for its grid
 
         Returns:
-            True if successful
+            True if the updated grid arrived
         """
         self.logger.info("Phase 2: Invoking SR-UKF assimilation")
         self.current_phase = CyclePhase.ASSIMILATION
 
-        try:
-            # TODO: Implement gRPC call to assimilation service
-            # For now, simulate
-            await asyncio.sleep(2)
+        if self.mq_client is None:
+            self.logger.error("Assimilation needs a message queue connection")
+            return False
 
-            self.logger.info("Assimilation complete")
+        try:
+            # Cycle numbers start again with every supervisor run, so they do
+            # not tell this request's answer from an older one
+            request_id = uuid.uuid4().hex
+            await asyncio.to_thread(
+                self.mq_client.publish,
+                topic=Topics.CTRL_CYCLE_TRIGGER,
+                data={
+                    'cycle_id': f"cycle_{self.cycle_count:04d}",
+                    'request_id': request_id,
+                    'requested_at': datetime.now(timezone.utc).isoformat()
+                },
+                source="orchestrator"
+            )
+            grid = await self.grid_subscriber.wait_for_request(
+                request_id, self.assimilation_timeout
+            )
+            if grid is None:
+                self.logger.error(
+                    f"The assimilation service did not answer within "
+                    f"{self.assimilation_timeout:.0f} s. Is it running?"
+                )
+                return False
+
+            report = (
+                self.logger.info if grid['observations_used'] else self.logger.warning
+            )
+            report(
+                f"Assimilation complete: used {grid['observations_used']} TEC "
+                f"observations, grid quality {grid['quality']}"
+            )
             return True
 
         except Exception as e:
@@ -175,9 +207,10 @@ class SystemOrchestrator:
                 )
 
             # Get electron density grid from filter
-            # NOTE: In full implementation, this would come from the assimilation service
-            # via gRPC or message queue. For now, we create a placeholder.
-            ne_grid, lat_grid, lon_grid, alt_grid, xray_flux = await self._get_ionospheric_grid()
+            grid = await self.grid_subscriber.get_latest_grid()
+            if grid is None:
+                raise RuntimeError("no current electron density grid")
+            ne_grid, lat_grid, lon_grid, alt_grid, xray_flux = grid
 
             # Initialize ray tracer with current ionospheric grid
             self.logger.info("Initializing ray tracer with updated ionospheric grid...")
@@ -244,79 +277,6 @@ class SystemOrchestrator:
         except Exception as e:
             self.logger.error(f"Propagation failed: {e}", exc_info=True)
             return False
-
-    async def _get_ionospheric_grid(self):
-        """
-        Get ionospheric grid from SR-UKF filter.
-
-        Retrieval methods (in priority order):
-        1. Message queue subscriber (proc.grid_ready topic)
-        2. Cached grid from previous cycle
-        3. Placeholder Chapman layer (fallback for testing)
-
-        Returns:
-            Tuple of (ne_grid, lat_grid, lon_grid, alt_grid, xray_flux)
-        """
-        config = get_config()
-
-        # Method 1: Try to get grid from message queue subscriber
-        if self.grid_subscriber is not None:
-            self.logger.info("Retrieving grid from message queue...")
-
-            grid_data = await self.grid_subscriber.get_latest_grid(
-                max_age_seconds=1200.0,  # 20 minutes max age
-                timeout=30.0  # Wait up to 30 seconds for grid
-            )
-
-            if grid_data is not None:
-                self.logger.info("Using fresh grid from message queue")
-
-                # Cache for fallback
-                self._ne_grid_cache = grid_data
-
-                return grid_data
-            else:
-                self.logger.warning(
-                    "No fresh grid from message queue within 30 seconds"
-                )
-
-        # Method 2: Use cached grid from previous cycle
-        if self._ne_grid_cache is not None:
-            self.logger.info("Using cached grid from previous cycle")
-            return self._ne_grid_cache
-
-        # Method 3: Create placeholder Chapman layer for testing
-        self.logger.warning(
-            "No Ne grid available from filter - creating placeholder Chapman layer"
-        )
-
-        import numpy as np
-
-        lat_grid = config.grid.get_lat_grid()
-        lon_grid = config.grid.get_lon_grid()
-        alt_grid = config.grid.get_alt_grid()
-
-        # Create Chapman layer ionosphere for testing
-        Ne_max = 1e12  # el/m³ (moderate F-layer)
-        h_max = 300.0  # km (F-layer peak)
-        H = 50.0  # km (scale height)
-
-        ne_grid = np.zeros((len(lat_grid), len(lon_grid), len(alt_grid)))
-        for i, h in enumerate(alt_grid):
-            z = (h - h_max) / H
-            Ne = Ne_max * np.exp(1 - z - np.exp(-z))
-            ne_grid[:, :, i] = Ne
-
-        xray_flux = 1e-6  # W/m² (nominal)
-
-        self.logger.info(
-            f"Created Chapman layer: Ne_max={Ne_max:.2e} el/m³ at {h_max} km"
-        )
-
-        # Cache for next use
-        self._ne_grid_cache = (ne_grid, lat_grid, lon_grid, alt_grid, xray_flux)
-
-        return ne_grid, lat_grid, lon_grid, alt_grid, xray_flux
 
     async def generate_outputs(self) -> bool:
         """
@@ -470,13 +430,8 @@ class SystemOrchestrator:
         self.logger.info("System orchestrator starting")
 
         if self.mq_client is None:
-            config = get_config()
-            self.mq_client = MessageQueueClient(
-                host=config.services.rabbitmq_host,
-                port=config.services.rabbitmq_port,
-                username=config.services.rabbitmq_user,
-                password=config.services.rabbitmq_password
-            )
+            self.mq_client = create_mq_client()
+            self._start_grid_subscriber()
 
         # Start scheduling
         self.start_scheduling()

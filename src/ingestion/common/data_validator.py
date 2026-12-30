@@ -5,6 +5,7 @@ Validates incoming observations for physical plausibility, freshness,
 and data quality before assimilation.
 """
 
+import math
 from datetime import datetime, timedelta
 from typing import Dict, Any, Tuple, List
 import sys
@@ -134,6 +135,10 @@ class DataValidator:
         Returns:
             (is_valid, error_message)
         """
+        # NaN passes every range comparison below
+        if not (math.isfinite(tec) and math.isfinite(tec_error)):
+            return False, f"TEC is not a finite number: {tec} ± {tec_error}"
+
         # TEC range: typically 1-100 TECU, can reach 200 at low latitudes
         if tec < 0 or tec > 300:
             return False, f"TEC out of range: {tec} TECU"
@@ -181,6 +186,9 @@ class DataValidator:
         Returns:
             (is_valid, error_message)
         """
+        if not math.isfinite(elevation):
+            return False, f"Elevation is not a finite number: {elevation}"
+
         # Minimum elevation to avoid multipath and excessive slant path
         min_elevation = 10.0
 

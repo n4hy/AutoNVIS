@@ -2,26 +2,72 @@
 GNSS-TEC Data Client
 
 High-level client for real-time GNSS-TEC data ingestion.
-Connects to NTRIP streams, processes RTCM3 messages, calculates TEC,
-and publishes measurements to message queue.
+Connects to NTRIP streams, processes RTCM3 messages, calculates calibrated
+slant TEC from GPS L1/L2, and publishes measurements to message queue.
 """
 
 import asyncio
+import re
+from collections import Counter
 from typing import Dict, Any, Optional
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 import sys
 from pathlib import Path
 
 # Add parent directory to path for imports
 sys.path.insert(0, str(Path(__file__).parent.parent.parent.parent))
 
+import numpy as np
+
 from src.common.config import get_config
 from src.common.logging_config import ServiceLogger
-from src.common.message_queue import MessageQueueClient, Topics
+from src.common.constants import SPEED_OF_LIGHT
+from src.common.message_queue import MessageQueueClient, Topics, create_mq_client
 from src.ingestion.common.data_validator import DataValidator
+from .carrier_leveling import CarrierLeveler
+from .gps_orbits import EphemerisStore, position_at_reception, resolve_time_of_week
 from .ntrip_client import NTRIPClient
+from .receiver_bias import ReceiverBiasEstimator
 from .rtcm3_parser import RTCM3Parser
-from .tec_calculator import TECCalculator, ReceiverPosition
+from .tec_calculator import (
+    GPS_L1_FREQ,
+    GPS_L2_FREQ,
+    MIN_ELEVATION_ANGLE,
+    MIN_SNR,
+    ReceiverPosition,
+    TECCalculator,
+)
+
+# Observations older than this still help to calibrate the receiver, but are
+# not published as current TEC
+MAX_PUBLISH_AGE = timedelta(seconds=120)
+MAX_CLOCK_LEAD = timedelta(seconds=60)
+# A satellite pass starts with noisy TEC that averages down within minutes
+MAX_TEC_ERROR = 5.0  # TECU
+STATUS_INTERVAL = timedelta(seconds=60)
+
+# Remaining satellite bias errors (TECU, 1 sigma)
+P_CODE_BIAS_ERROR = 0.5  # broadcast group delay against CODE's values
+OTHER_CODE_BIAS_ERROR = 2.5  # spread of the P1-C1 biases, when not corrected
+
+
+def read_p1c1_biases(path: str) -> Dict[int, float]:
+    """
+    Read GPS satellite P1-C1 biases from a CODE .DCB file
+
+    Args:
+        path: File path
+
+    Returns:
+        Bias in nanoseconds by satellite number
+    """
+    text = Path(path).read_text(errors='replace')
+    if '(P1-C1)' not in text:
+        raise ValueError(f"{path} is not a P1-C1 bias file")
+    return {
+        int(match[1]): float(match[2])
+        for match in re.finditer(r'^G(\d\d)\s+(-?\d+\.\d+)\s', text, re.MULTILINE)
+    }
 
 
 class GNSSTECClient:
@@ -29,11 +75,12 @@ class GNSSTECClient:
     GNSS-TEC data ingestion client
 
     Complete pipeline for real-time TEC data:
-    1. Connect to NTRIP stream (IGS)
+    1. Connect to NTRIP stream
     2. Parse RTCM3 messages
-    3. Calculate TEC from dual-frequency observables
-    4. Validate measurements
-    5. Publish to message queue
+    3. Locate each satellite from its broadcast ephemeris
+    4. Calculate slant TEC, smoothed with the carrier phase
+    5. Remove the satellite bias (broadcast) and receiver bias (estimated)
+    6. Validate and publish to message queue
     """
 
     def __init__(
@@ -95,9 +142,60 @@ class GNSSTECClient:
         self.rtcm_parser = RTCM3Parser()
         self.tec_calculator = TECCalculator(receiver_position=self.receiver_position)
 
+        # A station whose own stream has no ephemerides needs a second stream
+        self.ephemeris_client = None
+        self._ephemeris_parser = RTCM3Parser()
+        if config.data_sources.ntrip_ephemeris_mountpoint:
+            self.ephemeris_client = NTRIPClient(
+                host=self.ntrip_host,
+                port=self.ntrip_port,
+                mountpoint=config.data_sources.ntrip_ephemeris_mountpoint,
+                username=self.ntrip_username,
+                password=self.ntrip_password
+            )
+
+        self.ephemerides = EphemerisStore()
+        self.leveler = CarrierLeveler()
+        self.bias_estimator = ReceiverBiasEstimator()
+        self.publish_interval = timedelta(
+            seconds=config.data_sources.gnss_tec_interval
+        )
+        self.max_bias_error = config.data_sources.gnss_max_receiver_bias_error
+        self.p1c1_biases = self._load_p1c1_biases(
+            config.data_sources.gps_p1c1_bias_file
+        )
+
+        self._last_published: Dict[int, datetime] = {}
+        self._last_msm_epoch: Optional[datetime] = None
+        self._last_status: Optional[datetime] = None
+        self._outcomes = Counter()
+
         # Statistics
         self._tec_measurements_published = 0
         self._messages_processed = 0
+
+    def _load_p1c1_biases(self, path: Optional[str]) -> Dict[int, float]:
+        if not path:
+            return {}
+        try:
+            return read_p1c1_biases(path)
+        except (OSError, ValueError) as e:
+            self.logger.warning(
+                f"Cannot read P1-C1 bias file, TEC from C/A code will be less "
+                f"accurate: {e}"
+            )
+            return {}
+
+    def process_ephemeris_data(self, data: bytes):
+        """
+        Process a data chunk from the separate ephemeris stream
+
+        Args:
+            data: Binary RTCM3 data from NTRIP stream
+        """
+        for message in self._ephemeris_parser.add_data(data):
+            if message['type'] == 'gps_ephemeris':
+                self.process_message(message)
 
     def process_rtcm_data(self, data: bytes):
         """
@@ -134,11 +232,8 @@ class GNSSTECClient:
             # Process GPS observables
             self.process_observables(message)
 
-        elif msg_type == 'glonass_observables':
-            # Process GLONASS observables
-            self.process_observables(message)
-
-        # Other message types (ephemeris, etc.) can be handled here
+        elif msg_type == 'gps_ephemeris':
+            self.ephemerides.add(message['ephemeris'])
 
     def update_receiver_position(self, message: Dict[str, Any]):
         """
@@ -155,13 +250,17 @@ class GNSSTECClient:
 
             if x is not None and y is not None and z is not None:
                 lat, lon, alt = self.tec_calculator.ecef_to_geodetic(x, y, z)
-
-                self.receiver_position = ReceiverPosition(
+                position = ReceiverPosition(
                     latitude=lat,
                     longitude=lon,
                     altitude=alt
                 )
 
+                # Stations repeat this message every few seconds
+                if position == self.receiver_position:
+                    return
+
+                self.receiver_position = position
                 self.tec_calculator.receiver_position = self.receiver_position
 
                 self.logger.info(
@@ -178,44 +277,174 @@ class GNSSTECClient:
 
     def process_observables(self, message: Dict[str, Any]):
         """
-        Process GNSS observables to calculate TEC
+        Process one epoch of GPS observables to calculate and publish TEC
 
         Args:
-            message: Observable message (GPS or GLONASS)
+            message: Observable message
         """
-        # Note: Full implementation would process each satellite observable
-        # For now, this is a placeholder showing the structure
+        now = datetime.now(timezone.utc)
+        epoch = resolve_time_of_week(message['epoch_time_ms'] / 1000.0, now)
+        if epoch - now > MAX_CLOCK_LEAD:
+            self._outcomes['epoch in the future'] += len(message['observables'])
+            self._log_status(now)
+            return
 
-        # In production:
-        # 1. Extract all satellite observables from message
-        # 2. For each satellite, compute satellite position from ephemeris
-        # 3. Calculate TEC using tec_calculator.process_observable()
-        # 4. Validate and publish each TEC measurement
+        # Some stations send the same epoch in both formats. MSM names the
+        # signals it carries, so once it is there the older message is ignored.
+        if message['msg_type'] != 1004:
+            self._last_msm_epoch = epoch
+        elif (
+            self._last_msm_epoch is not None
+            and abs(epoch - self._last_msm_epoch) < STATUS_INTERVAL
+        ):
+            return
 
-        # Example (simplified):
-        observables = message.get('observables', [])
+        for observable in message['observables']:
+            self._outcomes[self._process_observable(observable, epoch, now, message)] += 1
+        self._log_status(now)
 
-        for obs in observables:
-            # Would need satellite position from ephemeris
-            # For now, skip (full implementation requires ephemeris handling)
-            pass
+    def _process_observable(
+        self,
+        observable: Dict[str, Any],
+        epoch: datetime,
+        now: datetime,
+        message: Dict[str, Any]
+    ) -> str:
+        """Process one satellite and return what became of it, for the status log"""
+        if self.receiver_position is None:
+            return 'no station position yet'
 
-        # Placeholder log
-        if len(observables) > 0:
-            self.logger.debug(
-                f"Received {len(observables)} observables from station {message.get('station_id')}"
-            )
+        satellite_id = observable['satellite_id']
+        p1, p2 = observable['l1_pseudorange'], observable['l2_pseudorange']
+        l1, l2 = observable['l1_phase_range'], observable['l2_phase_range']
+        if None in (p1, p2, l1, l2):
+            return 'incomplete L1/L2 data'
 
-    def publish_tec_measurement(self, measurement: Dict[str, Any]):
+        snr = min(observable['l1_snr'] or MIN_SNR, observable['l2_snr'] or MIN_SNR)
+        if snr < MIN_SNR:
+            return 'weak signal'
+
+        ephemeris = self.ephemerides.get(satellite_id, epoch)
+        if ephemeris is None:
+            return 'no usable ephemeris'
+
+        receiver = self.receiver_position
+        satellite = self.tec_calculator.ecef_to_geodetic(
+            *position_at_reception(ephemeris, epoch, p1)
+        )
+        azimuth, elevation = self.tec_calculator.calculate_azimuth_elevation(
+            receiver.latitude, receiver.longitude, receiver.altitude, *satellite
+        )
+        if elevation < MIN_ELEVATION_ANGLE:
+            return 'low elevation'
+
+        # P1 - P2 bias of the satellite, as IS-GPS-200 defines the group delay
+        gamma = (GPS_L1_FREQ / GPS_L2_FREQ) ** 2
+        p2 += (1.0 - gamma) * SPEED_OF_LIGHT * ephemeris.tgd
+        satellite_error = P_CODE_BIAS_ERROR
+        if observable['l1_code'] == '1C':
+            if satellite_id in self.p1c1_biases:
+                p1 += SPEED_OF_LIGHT * self.p1c1_biases[satellite_id] * 1e-9
+            else:
+                satellite_error = OTHER_CODE_BIAS_ERROR
+
+        leveled = self.leveler.update(
+            satellite_id,
+            epoch,
+            self.tec_calculator.calculate_tec_from_pseudorange(
+                p1, p2, GPS_L1_FREQ, GPS_L2_FREQ
+            ),
+            self.tec_calculator.calculate_tec_from_phase(
+                l1, l2, GPS_L1_FREQ, GPS_L2_FREQ
+            ),
+            elevation,
+            (observable['l1_code'], observable['l2_code']),
+            (observable['l1_lock_time'], observable['l2_lock_time'])
+        )
+        if leveled is None:
+            return 'signal change'
+
+        error = float(np.hypot(leveled.error, satellite_error))
+        self.bias_estimator.add(
+            epoch, satellite_id, leveled.arc_id, receiver.latitude,
+            azimuth, elevation, leveled.tec, error
+        )
+        bias = self.bias_estimator.update(epoch)
+
+        if error > MAX_TEC_ERROR:
+            return 'pass just started'
+        if now - epoch > MAX_PUBLISH_AGE:
+            return 'too old to publish'
+        if bias is None or bias.error > self.max_bias_error:
+            return 'receiver bias not settled'
+
+        last = self._last_published.get(satellite_id)
+        if last is not None and epoch - last < self.publish_interval:
+            return 'between publish times'
+
+        tec = leveled.tec - bias.value
+        is_valid, reason = self.tec_calculator.validate_measurement(tec, elevation, snr)
+        if not is_valid:
+            self.logger.debug(f"G{satellite_id:02d} rejected: {reason}")
+            return 'failed validation'
+
+        published = self.publish_tec_measurement({
+            'receiver_lat': float(receiver.latitude),
+            'receiver_lon': float(receiver.longitude),
+            'receiver_alt': float(receiver.altitude),
+            'satellite_lat': float(satellite[0]),
+            'satellite_lon': float(satellite[1]),
+            'satellite_alt': float(satellite[2]),
+            'azimuth': float(azimuth),
+            'elevation': float(elevation),
+            'tec_value': float(tec),
+            'tec_error': error,
+            'receiver_bias': bias.value,
+            'receiver_bias_error': bias.error,
+            'timestamp': epoch.isoformat().replace('+00:00', 'Z'),
+            'station_id': f"{self.ntrip_mountpoint}:{message['station_id']}",
+            'satellite_id': satellite_id,
+            'gnss_type': 'GPS'
+        })
+        if not published:
+            return 'failed validation'
+        self._last_published[satellite_id] = epoch
+        return 'published'
+
+    def _log_status(self, now: datetime):
+        """Say once a minute what became of the satellites observed"""
+        if self._last_status is None:
+            self._last_status = now
+        if now - self._last_status < STATUS_INTERVAL:
+            return
+
+        published = self._outcomes.pop('published', 0)
+        self._outcomes.pop('between publish times', None)
+        others = ', '.join(f"{n} {why}" for why, n in self._outcomes.most_common())
+        bias = self.bias_estimator.bias
+        bias_text = f"{bias.value:.1f} ± {bias.error:.1f} TECU" if bias else "not known yet"
+        report = self.logger.info if published else self.logger.warning
+        report(
+            f"GNSS-TEC from {self.ntrip_mountpoint}: {published} measurements "
+            f"published in the last minute; receiver bias {bias_text}"
+            + (f"; not used: {others}" if others else "")
+        )
+        self._outcomes.clear()
+        self._last_status = now
+
+    def publish_tec_measurement(self, measurement: Dict[str, Any]) -> bool:
         """
         Publish TEC measurement to message queue
 
         Args:
             measurement: TEC measurement dictionary
+
+        Returns:
+            True if the measurement was published
         """
         if self.mq_client is None:
             self.logger.warning("No message queue client configured")
-            return
+            return False
 
         try:
             # Validate measurement
@@ -226,7 +455,7 @@ class GNSSTECClient:
 
             if not is_valid:
                 self.logger.warning(f"TEC validation failed: {error_msg}")
-                return
+                return False
 
             # Validate elevation angle
             is_valid, error_msg = self.validator.validate_elevation_angle(
@@ -235,7 +464,7 @@ class GNSSTECClient:
 
             if not is_valid:
                 self.logger.warning(f"Elevation validation failed: {error_msg}")
-                return
+                return False
 
             # Publish to queue
             self.mq_client.publish(
@@ -254,9 +483,11 @@ class GNSSTECClient:
                     'satellite_id': measurement.get('satellite_id')
                 }
             )
+            return True
 
         except Exception as e:
             self.logger.error(f"Failed to publish TEC measurement: {e}", exc_info=True)
+            return False
 
     async def run_monitoring_loop(self):
         """
@@ -266,11 +497,10 @@ class GNSSTECClient:
             f"Starting GNSS-TEC monitoring: {self.ntrip_host}:{self.ntrip_port}/{self.ntrip_mountpoint}"
         )
 
-        # Process NTRIP stream with callback
-        await self.ntrip_client.read_stream(
-            callback=self.process_rtcm_data,
-            chunk_size=1024
-        )
+        streams = [self.ntrip_client.read_stream(self.process_rtcm_data)]
+        if self.ephemeris_client is not None:
+            streams.append(self.ephemeris_client.read_stream(self.process_ephemeris_data))
+        await asyncio.gather(*streams)
 
     async def run(self):
         """Start the GNSS-TEC monitoring service"""
@@ -278,13 +508,7 @@ class GNSSTECClient:
 
         # Initialize message queue if not provided
         if self.mq_client is None:
-            config = get_config()
-            self.mq_client = MessageQueueClient(
-                host=config.services.rabbitmq_host,
-                port=config.services.rabbitmq_port,
-                username=config.services.rabbitmq_user,
-                password=config.services.rabbitmq_password
-            )
+            self.mq_client = create_mq_client()
 
         # Run monitoring loop
         try:
@@ -296,6 +520,8 @@ class GNSSTECClient:
         finally:
             # Cleanup
             await self.ntrip_client.disconnect()
+            if self.ephemeris_client is not None:
+                await self.ephemeris_client.disconnect()
 
             # Log statistics
             self.logger.info(

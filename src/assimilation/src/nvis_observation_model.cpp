@@ -221,7 +221,7 @@ double NVISSounderObservationModel::ne_to_plasma_freq(double ne) const {
     }
 
     const double factor = ELECTRON_CHARGE * ELECTRON_CHARGE / (EPSILON_0 * ELECTRON_MASS);
-    const double f_plasma = std::sqrt(factor * ne) / (2.0 * PI);
+    const double f_plasma = std::sqrt(factor * std::max(ne, 0.0)) / (2.0 * PI);
 
     return f_plasma;  // Hz
 }

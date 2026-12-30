@@ -42,10 +42,12 @@ public:
 /**
  * @brief Gauss-Markov perturbation model
  *
- * Models small perturbations around climatological background:
- * δNe(t+1) = φ * δNe(t) + w
+ * Models relative perturbations around a climatological background x_b:
+ * x(t+dt) / x_b(t+dt) = 1 + φ * (x(t) / x_b(t) - 1) + w
  *
- * where φ = exp(-dt/τ) is correlation coefficient and w ~ N(0, Q)
+ * where φ = exp(-dt/τ) is correlation coefficient. The process noise w is
+ * added by the filter. Without data the state relaxes to the background, and
+ * follows it through the day. With no background set, the state is held.
  */
 class GaussMarkovModel : public PhysicsModel {
 public:
@@ -67,9 +69,21 @@ public:
 
     std::string name() const override { return "Gauss-Markov"; }
 
+    /**
+     * @brief Set the background state for the next propagate() calls
+     * @param background_from Background at the start of the step (all entries > 0)
+     * @param background_to Background at the end of the step
+     */
+    void set_background(
+        const Eigen::VectorXd& background_from,
+        const Eigen::VectorXd& background_to
+    );
+
 private:
     double correlation_time_;
     double process_noise_std_;
+    Eigen::VectorXd background_from_;
+    Eigen::VectorXd background_to_;
 
     /**
      * @brief Compute correlation coefficient
