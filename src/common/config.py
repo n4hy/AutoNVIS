@@ -220,9 +220,9 @@ class PropagationConfig:
     """Configuration for propagation prediction (ray tracing)"""
 
     # Transmitter location
-    tx_lat: float = 40.0  # Boulder, CO
-    tx_lon: float = -105.0
-    tx_alt_km: float = 0.0
+    tx_lat: float = 37.207294  # Kentland Farm, Virginia
+    tx_lon: float = -80.592056
+    tx_alt_km: float = 0.6118
 
     # Frequency scan parameters
     freq_min_mhz: float = 2.0

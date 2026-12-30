@@ -568,8 +568,8 @@ Cycle cycle_0007: used 0 TEC observations (9 messages received; rejected: 8 stal
 **Configuration** (`config/production.yml`):
 ```yaml
 propagation:
-  tx_lat: 37.20    # the site, here Kentland Farm, Virginia (approximate)
-  tx_lon: -80.58
+  tx_lat: 37.207294    # the site, here Kentland Farm, Virginia
+  tx_lon: -80.592056
 
 assimilation:
   # center_lat / center_lon default to the site above

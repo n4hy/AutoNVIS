@@ -43,10 +43,10 @@ grid:
   alt_step: 10.0
 
 propagation:
-  # Transmitter location (Boulder, CO)
-  tx_lat: 40.0
-  tx_lon: -105.0
-  tx_alt_km: 0.0
+  # Transmitter location (Kentland Farm, Virginia)
+  tx_lat: 37.207294
+  tx_lon: -80.592056
+  tx_alt_km: 0.6118
 
   # Frequency scan
   freq_min_mhz: 2.0
@@ -85,8 +85,8 @@ supervisor:
 # Live assimilation. The filter covers a region around the propagation site
 # above, not the globe. The grid section does not apply to it.
 assimilation:
-  # center_lat: 40.0  # defaults to propagation.tx_lat
-  # center_lon: -105.0  # defaults to propagation.tx_lon
+  # center_lat: 37.207294  # defaults to propagation.tx_lat
+  # center_lon: -80.592056  # defaults to propagation.tx_lon
   size_km: 1200.0
   resolution_km: 150.0
   alt_step_km: 20.0

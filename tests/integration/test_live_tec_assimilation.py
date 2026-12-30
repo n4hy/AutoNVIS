@@ -33,7 +33,7 @@ def service():
     config = AutoNVISConfig(
         assimilation=AssimilationConfig(resolution_km=300.0, alt_step_km=60.0)
     )
-    config.propagation.tx_lat, config.propagation.tx_lon = 37.2, -80.6
+    config.propagation.tx_lat, config.propagation.tx_lon = 37.207294, -80.592056
     service = AssimilationService(config, connect=connect)
     service.start()
     assert service._consumer.connected.wait(10)
@@ -62,8 +62,8 @@ def publish_tec(client, tec):
         client.publish(
             Topics.OBS_GNSS_TEC,
             {
-                "receiver_lat": 37.2,
-                "receiver_lon": -80.6,
+                "receiver_lat": 37.207294,
+                "receiver_lon": -80.592056,
                 "azimuth": 70.0 * satellite,
                 "elevation": 60.0,
                 "tec_value": tec,

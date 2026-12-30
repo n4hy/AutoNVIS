@@ -33,13 +33,13 @@ DIRECTIONS = [(0, 80), (40, 55), (120, 45), (200, 60), (300, 40), (250, 50)]
 def small_config(**changes):
     settings = {"resolution_km": 300.0, "alt_step_km": 60.0, **changes}
     config = AutoNVISConfig(assimilation=AssimilationConfig(**settings))
-    config.propagation.tx_lat, config.propagation.tx_lon = 37.2, -80.6
+    config.propagation.tx_lat, config.propagation.tx_lon = 37.207294, -80.592056
     return config
 
 
 def observe(tec, satellite=1, azimuth=0.0, elevation=80.0, station="A", bias_error=2.0):
     return TECObservation(
-        station, f"GPS{satellite}", NOON, 37.2, -80.6, azimuth, elevation, tec, 1.0,
+        station, f"GPS{satellite}", NOON, 37.207294, -80.592056, azimuth, elevation, tec, 1.0,
         bias_error,
     )  # fmt: skip
 
@@ -175,10 +175,10 @@ class TestFilterCore:
 class TestRegion:
     def test_default_region_surrounds_the_configured_site(self):
         config = AutoNVISConfig()
-        config.propagation.tx_lat, config.propagation.tx_lon = 37.2, -80.6
+        config.propagation.tx_lat, config.propagation.tx_lon = 37.207294, -80.592056
         grid = RegionGrid.from_config(config)
         assert grid.shape == (9, 9, 28)
-        assert (grid.lat[4], grid.lon[4]) == pytest.approx((37.2, -80.6))
+        assert (grid.lat[4], grid.lon[4]) == pytest.approx((37.207294, -80.592056))
         assert (grid.alt[0], grid.alt[-1]) == (60.0, 600.0)
         assert not grid.contains(47.0, -2.0)
 

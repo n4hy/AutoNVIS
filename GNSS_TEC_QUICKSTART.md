@@ -16,8 +16,8 @@
 3. **Set the Station and the Site** in `config/production.yml`
    ```yaml
    propagation:
-     tx_lat: 37.20    # the site, here Kentland Farm, Virginia (approximate)
-     tx_lon: -80.58
+     tx_lat: 37.207294    # the site, here Kentland Farm, Virginia
+     tx_lon: -80.592056
    data_sources:
      ntrip_host: caster.example.org
      ntrip_port: 2101

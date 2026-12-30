@@ -34,13 +34,16 @@ class TestConfiguration:
         path.write_text(
             yaml.dump(
                 {
-                    "propagation": {"tx_lat": 37.2, "tx_lon": -80.6},
+                    "propagation": {"tx_lat": 37.207294, "tx_lon": -80.592056},
                     "assimilation": {"size_km": 900.0, "resolution_km": 100.0},
                 }
             )
         )
         config = get_config(str(path))
-        assert (config.propagation.tx_lat, config.propagation.tx_lon) == (37.2, -80.6)
+        assert (config.propagation.tx_lat, config.propagation.tx_lon) == (
+            37.207294,
+            -80.592056,
+        )
         assert config.assimilation.size_km == 900.0
 
     def test_clients_use_the_configured_virtual_host(self):

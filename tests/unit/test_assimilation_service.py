@@ -26,8 +26,8 @@ TRIGGER = {"cycle_id": "cycle_0007", "request_id": "abc"}
 def tec_message(satellite=1, age_sec=10, **changes):
     time = datetime.now(timezone.utc) - timedelta(seconds=age_sec)
     data = {
-        "receiver_lat": 37.2,
-        "receiver_lon": -80.6,
+        "receiver_lat": 37.207294,
+        "receiver_lon": -80.592056,
         "azimuth": 60.0 * satellite,
         "elevation": 55.0,
         "tec_value": 40.0,
@@ -48,7 +48,7 @@ def shared_service():
             resolution_km=300.0, alt_step_km=60.0, outlier_sigma=50.0
         )
     )
-    config.propagation.tx_lat, config.propagation.tx_lon = 37.2, -80.6
+    config.propagation.tx_lat, config.propagation.tx_lon = 37.207294, -80.592056
     return AssimilationService(config, connect=lambda: None)
 
 
