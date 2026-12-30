@@ -6,6 +6,7 @@ Needs a RabbitMQ server and the compiled autonvis_srukf module.
 
 import asyncio
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -24,7 +25,7 @@ pytestmark = pytest.mark.requires_rabbitmq
 
 
 def connect():
-    # Its own exchange keeps the test apart from anything else on the server
+    # Its own exchange and queues keep the test apart from a running AutoNVIS
     return MessageQueueClient(exchange="autonvis_test_live_tec")
 
 
@@ -45,7 +46,7 @@ def service():
 def orchestrator(monkeypatch):
     monkeypatch.setattr(
         "src.supervisor.system_orchestrator.GridSubscriber",
-        lambda: GridSubscriber(connect=connect),
+        lambda: GridSubscriber(connect=connect, queue_name=None),
     )
     client = connect()
     orchestrator = SystemOrchestrator(mq_client=client)
@@ -83,6 +84,10 @@ def test_tec_changes_the_grid_the_supervisor_receives(service, orchestrator):
         service.filter.reset(datetime.now(timezone.utc))
         if tec is not None:
             publish_tec(orchestrator.mq_client, tec)
+            # The trigger travels in another queue and could overtake the TEC
+            deadline = time.monotonic() + 10
+            while service.tec._received < 5 and time.monotonic() < deadline:
+                time.sleep(0.05)
         assert asyncio.run(orchestrator.invoke_assimilation())
         grids.append(orchestrator.grid_subscriber.latest_grid)
 

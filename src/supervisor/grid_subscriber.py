@@ -34,12 +34,18 @@ class GridSubscriber:
     system orchestrator during the propagation phase.
     """
 
-    def __init__(self, connect: Callable[[], MessageQueueClient] = create_mq_client):
+    def __init__(
+        self,
+        connect: Callable[[], MessageQueueClient] = create_mq_client,
+        queue_name: Optional[str] = "propagation_grid_subscriber"
+    ):
         """
         Initialize grid subscriber.
 
         Args:
             connect: Creates the message queue client this subscriber uses
+            queue_name: Queue to read. Subscribers that name the same queue share
+                its messages; None creates a private one.
         """
         self.logger = ServiceLogger("supervisor", "grid_subscriber")
 
@@ -55,7 +61,7 @@ class GridSubscriber:
                 Subscription(
                     Topics.PROC_GRID_READY,
                     self._on_grid_message,
-                    "propagation_grid_subscriber"
+                    queue_name
                 )
             ],
             connect
