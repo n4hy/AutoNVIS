@@ -591,7 +591,7 @@ The station should lie within a few hundred kilometers of the site. Cycle time g
 python3 scripts/replay_gnss_tec.py observations.26o navigation.26n
 ```
 
-**Accuracy**: with one station-day of recorded data from Blacksburg, Virginia (BLA1, December 28, 2026), vertical TEC agreed with an independent calculation to 1.6 TECU RMS and with NOAA's GloTEC map to 2.6 TECU RMS. A live station with a noisier code signal (56MOUS, France) agreed with GloTEC to 3.7 TECU RMS once its satellite passes had run for about 20 minutes. Right after a reconnect it was off by 11, because every pass starts to average again.
+**Accuracy**: with one station-day of recorded data from Blacksburg, Virginia (BLA1, December 28, 2026), vertical TEC agreed with an independent calculation to 1.6 TECU RMS and with NOAA's GloTEC map to 2.6 TECU RMS. A live station with a noisier code signal (56MOUS, France) agreed with GloTEC to 1.5 TECU RMS over four satellites. Right after a reconnect such a station can be off by 10 TECU or more, because every pass starts to average again.
 
 ### 5. Web Dashboard (Real-Time Monitoring)
 
