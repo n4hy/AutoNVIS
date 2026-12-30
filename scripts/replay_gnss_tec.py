@@ -15,7 +15,6 @@ this time of day arrive now. The satellites keep their positions over the Earth.
 
 import argparse
 import asyncio
-import math
 from collections import defaultdict
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
@@ -320,7 +319,7 @@ class ReplayCaster:
                     print(f"Caught up at {time:%H:%M:%S} UTC, now live", flush=True)
                 await writer.drain()
                 await asyncio.sleep(wait)
-            elif not live and math.floor(time.timestamp()) % HISTORY_STEP_SEC:
+            elif not live and round(to_gps_seconds(time)) % HISTORY_STEP_SEC:
                 continue
             if last_setup is None or (time - last_setup).total_seconds() >= REPEAT_SEC:
                 writer.write(self._setup_messages(time))
