@@ -103,7 +103,7 @@ def test_missing_tec_is_said_out_loud(service, caplog):
     assert grid["observations_used"] == 0
     assert grid["grid_quality"] == "poor"
     assert "used 0 TEC observations" in caplog.text
-    assert "background model alone because no TEC arrived" in caplog.text
+    assert "toward the background model because no TEC arrived" in caplog.text
 
 
 def test_stale_and_invalid_tec_is_left_out_and_counted(service, caplog):

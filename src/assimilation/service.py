@@ -209,7 +209,7 @@ class AssimilationService:
         else:
             why = "no TEC arrived" if not received else "no TEC was usable"
             self.logger.warning(
-                f"{text}. Running on the background model alone because {why}"
+                f"{text}. Continuing toward the background model because {why}"
             )
 
     def _payload(

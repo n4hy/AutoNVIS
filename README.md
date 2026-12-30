@@ -439,7 +439,7 @@ python3 demo_standalone.py
 3. Every 15 minutes, the supervisor asks the assimilation service for a cycle (`ctrl.cycle_trigger`)
 4. Mode controller checks X-ray flux (< 1e-5 W/m²) → QUIET mode
 5. Filter runs PREDICT step: the estimate relaxes toward the background model
-6. Filter runs UPDATE step assimilating TEC observations. Without usable TEC it keeps the background and says so in its log
+6. Filter runs UPDATE step assimilating TEC observations. Without usable TEC it skips this step and says so in its log
 7. Updated regional Ne grid, its uncertainty and the number of TEC observations used are published on `proc.grid_ready` for ray tracing
 
 The smoother is not part of the live cycle.
@@ -560,9 +560,9 @@ where P₁, P₂ are GPS L1/L2 pseudoranges in meters. The formula gives electro
 
 **Receiver calibration takes time.** A receiver's own bias can exceed the TEC. After a start it takes roughly an hour of data before TEC is published, and it keeps improving for several hours. A restart begins again. The remaining uncertainty is published with every measurement and counts as an error that all paths of that receiver share.
 
-**When TEC is missing, stale or bad**, the service keeps publishing on the background model and says why:
+**When TEC is missing, stale or bad**, the service keeps publishing. The estimate relaxes toward the background model, its uncertainty grows, and the log says why:
 ```
-Cycle cycle_0007: used 0 TEC observations (9 messages received; rejected: 8 stale, 1 invalid); ... Running on the background model alone because no TEC was usable
+Cycle cycle_0007: used 0 TEC observations (9 messages received; rejected: 8 stale, 1 invalid); ... Continuing toward the background model because no TEC was usable
 ```
 
 **Configuration** (`config/production.yml`):
