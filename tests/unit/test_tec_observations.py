@@ -15,8 +15,8 @@ NOW = datetime(2026, 12, 30, 18, 0, tzinfo=timezone.utc)
 
 def message(**changes):
     data = {
-        "receiver_lat": 33.0,
-        "receiver_lon": -87.6,
+        "receiver_lat": 37.2,
+        "receiver_lon": -80.6,
         "receiver_alt": 80.0,
         "azimuth": 120.0,
         "elevation": 55.0,
@@ -46,7 +46,7 @@ def test_valid_message():
 def test_unknown_calibration_is_not_taken_for_perfect():
     observation = parse_tec_message(message(receiver_bias_error=..., station_id=...))
     assert observation.bias_error == DEFAULT_RECEIVER_BIAS_ERROR
-    assert observation.station_id == "33.000,-87.600"
+    assert observation.station_id == "37.200,-80.600"
 
 
 @pytest.mark.parametrize(

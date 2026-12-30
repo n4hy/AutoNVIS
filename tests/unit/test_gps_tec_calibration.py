@@ -32,7 +32,7 @@ from src.ingestion.gnss.rtcm3_encoder import (
 from src.ingestion.gnss.tec_calculator import GPS_L1_FREQ, GPS_L2_FREQ, TECCalculator
 
 UTC = timezone.utc
-STATION = (33.0, -87.6, 80.0)
+STATION = (37.2, -80.6, 600.0)
 VERTICAL_TEC = 20.0
 RECEIVER_BIAS = -12.0  # TECU
 METERS_PER_TECU = 40.3e16 * (1 / GPS_L2_FREQ**2 - 1 / GPS_L1_FREQ**2)

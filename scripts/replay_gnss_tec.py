@@ -6,7 +6,7 @@ Serves a RINEX 2.11 observation file (for example from a NOAA CORS station) with
 its broadcast navigation file over NTRIP, as RTCM 1004, 1005 and 1019 messages at
 the pace they were recorded. The ingestion service reads it like any caster:
 
-    python3 scripts/replay_gnss_tec.py al503630.26o brdc3630.26n
+    python3 scripts/replay_gnss_tec.py observations.26o navigation.26n
     # data_sources: ntrip_host: localhost, ntrip_port: 2101, ntrip_mountpoint: REPLAY
 
 The recording is re-dated by whole days, so that observations made yesterday at
