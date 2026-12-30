@@ -7,6 +7,7 @@ slant TEC from GPS L1/L2, and publishes measurements to message queue.
 """
 
 import asyncio
+import os
 import re
 from collections import Counter
 from typing import Dict, Any, Optional
@@ -115,8 +116,12 @@ class GNSSTECClient:
         self.ntrip_host = ntrip_host or config.data_sources.ntrip_host
         self.ntrip_port = ntrip_port or config.data_sources.ntrip_port
         self.ntrip_mountpoint = ntrip_mountpoint or config.data_sources.ntrip_mountpoint
-        self.ntrip_username = ntrip_username or config.data_sources.ntrip_username
-        self.ntrip_password = ntrip_password or config.data_sources.ntrip_password
+        self.ntrip_username = (
+            ntrip_username or config.data_sources.ntrip_username or os.getenv("NTRIP_USER")
+        )
+        self.ntrip_password = (
+            ntrip_password or config.data_sources.ntrip_password or os.getenv("NTRIP_PASS")
+        )
 
         # Receiver position (if static)
         self.receiver_position = None
