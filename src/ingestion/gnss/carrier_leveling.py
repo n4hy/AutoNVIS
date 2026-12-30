@@ -16,9 +16,13 @@ MAX_GAP_SEC = 120.0  # a longer gap starts a new arc
 SLIP_THRESHOLD_TECU = 1.0  # one cycle on L1 alone is 1.8 TECU
 CODE_SWITCH_SEC = 60.0  # ignore briefer changes of tracked signal
 
-CODE_NOISE_TECU = 3.0  # one pseudorange pair at zenith
-CODE_CORRELATION_SEC = 60.0  # multipath makes closer samples repeat each other
-LEVELING_FLOOR_TECU = 1.0  # multipath that does not average out over a pass
+# Multipath makes the code wander over minutes, by 1 TECU at some stations and
+# 7 at others. Averaging a pass over a time T leaves about
+# noise * sqrt(tau / (T + tau)), checked against four recorded stations.
+CODE_CORRELATION_SEC = 180.0  # tau
+TYPICAL_CODE_NOISE_TECU = 6.0  # assumed until the pass has shown its own
+TYPICAL_NOISE_WEIGHT = 2.0  # in independent samples
+LEVELING_FLOOR_TECU = 1.0  # what does not average out over a pass
 
 
 @dataclass
@@ -32,6 +36,7 @@ class _Arc:
     rate: float = 0.0  # TECU/s, for predicting the next phase value
     weight: float = 0.0
     offset: float = 0.0  # weighted mean of code TEC minus phase TEC
+    scatter: float = 0.0  # weighted sum of squared deviations from it
 
 
 @dataclass(frozen=True)
@@ -39,7 +44,8 @@ class LeveledTEC:
     """Slant TEC after leveling, satellite and receiver bias as they came in"""
 
     tec: float  # TECU
-    error: float  # TECU, 1 sigma
+    error: float  # TECU, 1 sigma. Shared by the whole arc: it is the level's
+    level: float  # TECU, what was added to the phase
     arc_id: int
 
 
@@ -100,17 +106,24 @@ class CarrierLeveler:
             arc.rate = (phase_tec - arc.last_phase) / gap
             arc.last, arc.last_phase, arc.lock_times = time, phase_tec, lock_times
 
-        sin_elevation = math.sin(math.radians(elevation))
-        weight = sin_elevation**2
+        weight = math.sin(math.radians(elevation)) ** 2
         arc.weight += weight
-        arc.offset += (code_tec - phase_tec - arc.offset) * weight / arc.weight
+        deviation = code_tec - phase_tec - arc.offset
+        arc.offset += deviation * weight / arc.weight
+        arc.scatter += weight * deviation * (code_tec - phase_tec - arc.offset)
 
         duration = (arc.last - arc.start).total_seconds()
-        independent = 1.0 + duration / CODE_CORRELATION_SEC
-        noise = CODE_NOISE_TECU / sin_elevation / math.sqrt(independent)
+        samples = duration / CODE_CORRELATION_SEC
+        variance = (
+            TYPICAL_NOISE_WEIGHT * TYPICAL_CODE_NOISE_TECU**2
+            + samples * arc.scatter / arc.weight
+        ) / (TYPICAL_NOISE_WEIGHT + samples)
         return LeveledTEC(
             tec=phase_tec + arc.offset,
-            error=math.hypot(noise, LEVELING_FLOOR_TECU),
+            error=math.hypot(
+                math.sqrt(variance / (1.0 + samples)), LEVELING_FLOOR_TECU
+            ),
+            level=arc.offset,
             arc_id=arc.arc_id,
         )
 

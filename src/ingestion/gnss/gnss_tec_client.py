@@ -374,7 +374,7 @@ class GNSSTECClient:
         error = float(np.hypot(leveled.error, satellite_error))
         self.bias_estimator.add(
             epoch, satellite_id, leveled.arc_id, receiver.latitude,
-            azimuth, elevation, leveled.tec, error
+            azimuth, elevation, leveled.tec, leveled.level, error
         )
         bias = self.bias_estimator.update(epoch)
 

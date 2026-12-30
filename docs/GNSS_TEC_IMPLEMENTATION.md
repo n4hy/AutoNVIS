@@ -300,7 +300,7 @@ All required packages are in `requirements.txt`:
 - **Elevation mask**: 10° (reduces multipath errors)
 - **TEC range**: 0-300 TECU (sanity check)
 - **SNR threshold**: 20 dB-Hz (signal quality)
-- **Accuracy**: one recorded station-day (AL50, December 28, 2026) agreed with an independent calculation to 0.8 TECU RMS in vertical TEC. The receiver bias stays uncertain by about 2.5 TECU
+- **Accuracy**: one recorded station-day (BLA1, December 28, 2026) agreed with an independent calculation to 1.6 TECU RMS in vertical TEC. The receiver bias stays uncertain by about 2.5 TECU
 
 ## Known Limitations and Future Work
 

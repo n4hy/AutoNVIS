@@ -264,6 +264,26 @@ class TestCarrierLeveler:
         assert last.tec == pytest.approx(21.0, abs=1.0)
         assert last.error < first.error / 2
 
+    def test_error_covers_a_station_whose_code_wanders(self, now):
+        """Multipath of 8 TECU that swings over minutes, as at real stations"""
+        normalized, stated = [], {}
+        for seed in range(40):
+            phase = np.random.default_rng(seed).uniform(0, 2 * np.pi)
+            for minutes in (5, 20):
+                n = minutes * 2
+                swing = 8 * np.sqrt(2) * np.sin(2 * np.pi * np.arange(n) / 13 + phase)
+                last = self.run(CarrierLeveler(), now, [(20 + s, 500.0) for s in swing])
+                normalized.append((last.tec - 20) / last.error)
+                stated[minutes] = last.error
+        assert np.sqrt(np.mean(np.square(normalized))) < 1.3
+        assert stated[20] < stated[5]
+
+    def test_quiet_station_earns_a_smaller_error(self, now):
+        quiet = self.run(CarrierLeveler(), now, [(20.0, 500.0)] * 40)
+        noise = np.random.default_rng(0).normal(0, 8, 40)
+        noisy = self.run(CarrierLeveler(), now, [(20 + n, 500.0) for n in noise])
+        assert quiet.error < 0.7 * noisy.error
+
     def test_cycle_slip_starts_a_new_arc(self, now):
         leveler = CarrierLeveler()
         before = self.run(leveler, now, [(20.0, 500.0)] * 20)

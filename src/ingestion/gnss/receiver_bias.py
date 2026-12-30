@@ -18,7 +18,7 @@ import math
 from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Deque, Optional
+from typing import Deque, Dict, Optional, Tuple
 
 import numpy as np
 
@@ -42,7 +42,6 @@ CURVATURE_SIGMA = 0.2  # TECU per degree squared
 VTEC_CHANGE_SIGMA = 6.0  # TECU per hour, between nodes
 GRADIENT_CHANGE_SIGMA = 0.7  # TECU per degree per hour
 BIAS_SIGMA = 200.0  # TECU
-ARC_SIGMA = 1.5  # TECU, leveling error of one satellite pass
 MODEL_SIGMA = 1.0  # TECU at zenith, the field's departure from smoothness
 
 # What the fit cannot see in itself. At seven US stations with published biases
@@ -65,8 +64,7 @@ class _Sample:
     elevation: float
     north: float
     east: float
-    tec: float
-    error: float
+    phase_tec: float
 
 
 @dataclass(frozen=True)
@@ -88,6 +86,9 @@ class ReceiverBiasEstimator:
         self.solve_interval_sec = solve_interval_sec
         self.bias: Optional[ReceiverBias] = None
         self._samples: Deque[_Sample] = deque()
+        # Latest level of each arc and its error. Levels improve as a pass goes
+        # on, so earlier samples of the pass are used with the latest one.
+        self._levels: Dict[int, Tuple[float, float]] = {}
         self._last_sampled = {}
         self._last_solved: Optional[datetime] = None
 
@@ -100,6 +101,7 @@ class ReceiverBiasEstimator:
         azimuth: float,
         elevation: float,
         tec: float,
+        level: float,
         error: float,
     ):
         """
@@ -113,8 +115,10 @@ class ReceiverBiasEstimator:
             azimuth: Satellite azimuth (degrees)
             elevation: Satellite elevation (degrees)
             tec: Slant TEC (TECU)
-            error: Its uncertainty (TECU)
+            level: The part of it that is the arc's leveling constant (TECU)
+            error: Uncertainty that the whole arc shares (TECU)
         """
+        self._levels[arc_id] = (level, error)
         if elevation < MIN_ELEVATION:
             return
         last = self._last_sampled.get(satellite_id)
@@ -127,7 +131,7 @@ class ReceiverBiasEstimator:
         north = ipp_lat - latitude
         east = lon_offset * math.cos(math.radians(latitude))
         self._samples.append(
-            _Sample(time, satellite_id, arc_id, elevation, north, east, tec, error)
+            _Sample(time, satellite_id, arc_id, elevation, north, east, tec - level)
         )
         while self._samples and time - self._samples[0].time > WINDOW:
             self._samples.popleft()
@@ -157,6 +161,7 @@ class ReceiverBiasEstimator:
         hours = np.array([(s.time - start).total_seconds() / 3600 for s in samples])
         n_nodes = int(hours.max()) + 2
         arcs = {a: i for i, a in enumerate(sorted({s.arc_id for s in samples}))}
+        self._levels = {a: v for a, v in self._levels.items() if a in arcs}
         i_bias = 5 * n_nodes
         n_unknowns = i_bias + 1 + len(arcs)
 
@@ -174,12 +179,9 @@ class ReceiverBiasEstimator:
             design[rows, k * n_nodes + node + 1] = mapping * shape * fraction
         design[:, i_bias] = 1.0
         design[rows, i_bias + 1 + np.array([arcs[s.arc_id] for s in samples])] = 1.0
-        observed = np.array([s.tec for s in samples])
+        observed = np.array([s.phase_tec + self._levels[s.arc_id][0] for s in samples])
         sigma = np.array(
-            [
-                math.hypot(s.error, MODEL_SIGMA / math.sin(math.radians(s.elevation)))
-                for s in samples
-            ]
+            [MODEL_SIGMA / math.sin(math.radians(s.elevation)) for s in samples]
         )
 
         # Prior rows
@@ -213,8 +215,8 @@ class ReceiverBiasEstimator:
                 if i > 0:
                     prior([(index, 1.0), (index - 1, -1.0)], 0.0, changes[k])
         prior([(i_bias, 1.0)], 0.0, BIAS_SIGMA)
-        for i in range(len(arcs)):
-            prior([(i_bias + 1 + i, 1.0)], 0.0, ARC_SIGMA)
+        for arc_id, i in arcs.items():
+            prior([(i_bias + 1 + i, 1.0)], 0.0, self._levels[arc_id][1])
         prior_design = np.array(prior_rows)
         prior_normal = prior_design.T @ prior_design
         prior_right = prior_design.T @ np.array(prior_values)
