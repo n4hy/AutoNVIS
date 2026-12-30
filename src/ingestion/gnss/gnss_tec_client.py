@@ -49,7 +49,7 @@ STATUS_INTERVAL = timedelta(seconds=60)
 
 # Remaining satellite bias errors (TECU, 1 sigma)
 P_CODE_BIAS_ERROR = 0.5  # broadcast group delay against CODE's values
-OTHER_CODE_BIAS_ERROR = 2.5  # spread of the P1-C1 biases, when not corrected
+OTHER_CODE_BIAS_ERROR = 2.5  # each band that is not P(Y) code and not corrected
 
 
 def read_p1c1_biases(path: str) -> Dict[int, float]:
@@ -352,6 +352,8 @@ class GNSSTECClient:
                 p1 += SPEED_OF_LIGHT * self.p1c1_biases[satellite_id] * 1e-9
             else:
                 satellite_error = OTHER_CODE_BIAS_ERROR
+        if observable['l2_code'] not in ('2W', '2P'):
+            satellite_error = np.hypot(satellite_error, OTHER_CODE_BIAS_ERROR)
 
         leveled = self.leveler.update(
             satellite_id,

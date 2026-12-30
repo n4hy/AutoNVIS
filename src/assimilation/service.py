@@ -121,6 +121,8 @@ class AssimilationService:
 
     def on_xray(self, message: Message):
         """Remember the X-ray flux, which the ray tracer needs for absorption"""
+        if isinstance(message.data, dict) and "flux_long" not in message.data:
+            return  # the history the GOES client sends at its start
         try:
             flux = float(message.data["flux_long"])
             if 0 < flux < 1:

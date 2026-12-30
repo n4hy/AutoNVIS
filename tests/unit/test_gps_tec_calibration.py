@@ -161,6 +161,33 @@ def test_published_tec_is_free_of_satellite_and_receiver_bias(client, now):
     assert len({o["satellite_id"] for o in current}) == len(current)
 
 
+def test_tec_from_other_signals_is_given_a_larger_error(client, now):
+    client.publish_interval = timedelta(0)
+    sky = Sky(now)
+    client.process_rtcm_data(sky.setup())
+    feed(client, sky, now - timedelta(minutes=1), minutes=120)
+    message = client.rtcm_parser.add_data(sky.epoch(now))[0]
+    for observable in message["observables"]:
+        client._last_published.clear()
+        observable["l2_code"] = "2W"
+        arc = client.leveler._arcs.get(observable["satellite_id"])
+        if (
+            arc is None
+            or client._process_observable(observable, now, now, message) != "published"
+        ):
+            continue
+        reference = client.mq_client.published[-1]["tec_error"]
+        arc.codes = ("1W", "2L")
+        observable["l2_code"] = "2L"
+        later = now + timedelta(seconds=1)
+        assert (
+            client._process_observable(observable, later, later, message) == "published"
+        )
+        assert client.mq_client.published[-1]["tec_error"] > reference + 0.5
+        return
+    pytest.fail("no satellite was published")
+
+
 def test_old_observations_calibrate_but_are_not_published(client, now):
     sky = Sky(now)
     client.process_rtcm_data(sky.setup())
