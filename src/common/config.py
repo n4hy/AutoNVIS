@@ -84,6 +84,15 @@ class DataSourceConfig:
     ntrip_mountpoint: str = "RTCM3"
     ntrip_username: Optional[str] = None
     ntrip_password: Optional[str] = None
+    # Second mountpoint on the same caster, for stations whose own stream has no
+    # GPS ephemerides (RTCM 1019)
+    ntrip_ephemeris_mountpoint: Optional[str] = None
+    # CODE P1-C1 satellite bias file. Improves TEC from receivers that track the
+    # C/A code on L1 instead of P(Y)
+    gps_p1c1_bias_file: Optional[str] = None
+    gnss_tec_interval: int = 30  # seconds between TEC messages per satellite
+    # TEC is held back while the receiver bias is less certain than this (TECU)
+    gnss_max_receiver_bias_error: float = 8.0
 
     # GIRO Ionosonde
     giro_base_url: str = "https://giro.uml.edu/didbase"
@@ -114,7 +123,7 @@ class ServiceConfig:
 
     # Assimilation service
     assimilation_host: str = "assimilation"
-    assimilation_port: int = 50051  # gRPC port
+    assimilation_port: int = 50051  # HTTP health and status
 
     # Supervisor service
     supervisor_host: str = "supervisor"
@@ -149,6 +158,47 @@ class SRUKFConfig:
 
 
 @dataclass
+class AssimilationConfig:
+    """
+    Configuration for the live assimilation service
+
+    The live filter covers a region around the configured site, not the globe:
+    its covariance grows with the square of the number of grid points.
+    """
+
+    # Region. The center defaults to the site in the propagation section.
+    center_lat: Optional[float] = None  # degrees
+    center_lon: Optional[float] = None  # degrees
+    size_km: float = 1200.0  # north-south and east-west extent
+    resolution_km: float = 150.0  # horizontal grid spacing
+    # The ray tracer uses the lowest level all the way to the ground, so the
+    # grid must start where the electron density is negligible
+    alt_min_km: float = 60.0
+    alt_max_km: float = 600.0
+    alt_step_km: float = 20.0
+
+    # Background model and how far to trust it
+    background_ssn: float = 75.0  # effective sunspot number
+    background_sigma: float = 0.5  # 1 sigma, as a fraction of the density
+    horizontal_correlation_km: float = 800.0
+    vertical_correlation_km: float = 200.0
+    correlation_time_sec: float = 3600.0  # memory of past observations
+
+    # TEC observations
+    max_tec_age_sec: float = 300.0
+    min_elevation_deg: float = 20.0
+    outlier_sigma: float = 5.0  # reject TEC further than this from the forecast
+    # Electrons above the grid: an exponential fall-off from its top level, and
+    # a fixed vertical content of the plasmasphere (TECU)
+    topside_scale_height_km: float = 100.0
+    plasmasphere_tec: float = 3.0
+    plasmasphere_tec_error: float = 2.0
+
+    # How long the supervisor waits for one cycle
+    cycle_timeout_sec: float = 300.0
+
+
+@dataclass
 class SupervisorConfig:
     """Configuration for Supervisor logic"""
 
@@ -170,9 +220,9 @@ class PropagationConfig:
     """Configuration for propagation prediction (ray tracing)"""
 
     # Transmitter location
-    tx_lat: float = 40.0  # Boulder, CO
-    tx_lon: float = -105.0
-    tx_alt_km: float = 0.0
+    tx_lat: float = 37.207294  # Kentland Farm, Virginia
+    tx_lon: float = -80.592056
+    tx_alt_km: float = 0.6118
 
     # Frequency scan parameters
     freq_min_mhz: float = 2.0
@@ -324,6 +374,7 @@ class AutoNVISConfig:
     data_sources: DataSourceConfig = field(default_factory=DataSourceConfig)
     services: ServiceConfig = field(default_factory=ServiceConfig)
     sr_ukf: SRUKFConfig = field(default_factory=SRUKFConfig)
+    assimilation: AssimilationConfig = field(default_factory=AssimilationConfig)
     supervisor: SupervisorConfig = field(default_factory=SupervisorConfig)
     propagation: PropagationConfig = field(default_factory=PropagationConfig)
     nvis_ingestion: NVISIngestionConfig = field(default_factory=NVISIngestionConfig)
@@ -410,7 +461,9 @@ class AutoNVISConfig:
             data_sources=DataSourceConfig(**config_dict.get('data_sources', {})),
             services=ServiceConfig(**config_dict.get('services', {})),
             sr_ukf=SRUKFConfig(**config_dict.get('sr_ukf', {})),
+            assimilation=AssimilationConfig(**config_dict.get('assimilation', {})),
             supervisor=SupervisorConfig(**config_dict.get('supervisor', {})),
+            propagation=PropagationConfig(**config_dict.get('propagation', {})),
             nvis_ingestion=nvis_ingestion,
             channel_model=channel_model,
             data_dir=Path(config_dict.get('data_dir', '/data')),
@@ -424,7 +477,9 @@ class AutoNVISConfig:
             'data_sources': self.data_sources.__dict__,
             'services': self.services.__dict__,
             'sr_ukf': self.sr_ukf.__dict__,
+            'assimilation': self.assimilation.__dict__,
             'supervisor': self.supervisor.__dict__,
+            'propagation': self.propagation.__dict__,
             'nvis_ingestion': self.nvis_ingestion.__dict__,
             'channel_model': self.channel_model.__dict__,
             'data_dir': str(self.data_dir),

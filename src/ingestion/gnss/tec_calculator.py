@@ -15,9 +15,8 @@ Physics:
 """
 
 import numpy as np
-from typing import Dict, Any, Optional, Tuple
+from typing import Dict, Optional, Tuple
 from dataclasses import dataclass
-from datetime import datetime
 import sys
 from pathlib import Path
 
@@ -31,44 +30,14 @@ from src.common.constants import TECU_TO_ELECTRONS_M2
 # GNSS Frequencies (Hz)
 GPS_L1_FREQ = 1575.42e6  # Hz
 GPS_L2_FREQ = 1227.60e6  # Hz
-GLONASS_L1_FREQ = 1602.0e6  # Hz (approximate, frequency-dependent)
-GLONASS_L2_FREQ = 1246.0e6  # Hz (approximate, frequency-dependent)
 
 # Physical constants
-SPEED_OF_LIGHT = 299792458.0  # m/s
 IONOSPHERIC_CONSTANT = 40.3  # m³/s²
 
 # Quality control thresholds
 MIN_ELEVATION_ANGLE = 10.0  # degrees (avoid multipath)
 MAX_TEC_VALUE = 300.0  # TECU (sanity check)
 MIN_SNR = 20.0  # dB-Hz (minimum signal-to-noise ratio)
-
-
-@dataclass
-class TECMeasurement:
-    """TEC measurement with metadata"""
-    # Receiver location (geodetic)
-    receiver_lat: float  # degrees
-    receiver_lon: float  # degrees
-    receiver_alt: float  # meters
-
-    # Satellite location (geodetic)
-    satellite_lat: float  # degrees
-    satellite_lon: float  # degrees
-    satellite_alt: float  # meters
-
-    # Geometry
-    azimuth: float  # degrees
-    elevation: float  # degrees
-
-    # TEC value
-    slant_tec: float  # TECU
-    tec_error: float  # TECU
-
-    # Metadata
-    timestamp: datetime
-    satellite_id: int
-    gnss_type: str  # 'GPS' or 'GLONASS'
 
 
 @dataclass
@@ -143,31 +112,20 @@ class TECCalculator:
         Calculate slant TEC from dual-frequency carrier phase measurements
 
         Carrier phase TEC has higher precision but integer ambiguity.
-        This computes relative TEC (changes over time).
+        This computes relative TEC (changes over time). The ionosphere advances
+        the phase by as much as it delays the code, so L1 and L2 swap places
+        compared to the pseudorange formula.
 
         Args:
-            l1: Carrier phase on frequency 1 (cycles)
-            l2: Carrier phase on frequency 2 (cycles)
+            l1: Carrier phase range on frequency 1 (meters)
+            l2: Carrier phase range on frequency 2 (meters)
             f1: Frequency 1 (Hz)
             f2: Frequency 2 (Hz)
 
         Returns:
             Slant TEC (TECU) - relative value
         """
-        # Convert phase to range
-        lambda1 = SPEED_OF_LIGHT / f1  # wavelength 1 (meters)
-        lambda2 = SPEED_OF_LIGHT / f2  # wavelength 2 (meters)
-
-        range1 = l1 * lambda1
-        range2 = l2 * lambda2
-
-        # Calculate TEC (same formula as pseudorange)
-        frequency_factor = (f1**2 * f2**2) / (IONOSPHERIC_CONSTANT * (f1**2 - f2**2))
-
-        tec_m2 = frequency_factor * (range2 - range1)
-        tec_tecu = tec_m2 / TECU_TO_ELECTRONS_M2
-
-        return tec_tecu
+        return self.calculate_tec_from_pseudorange(l2, l1, f1, f2)
 
     def ecef_to_geodetic(self, x: float, y: float, z: float) -> Tuple[float, float, float]:
         """
@@ -328,6 +286,23 @@ class TECCalculator:
         Returns:
             (is_valid, reason)
         """
+        is_valid, reason = self._check_measurement(tec, elevation, snr)
+        if is_valid:
+            self._measurements_processed += 1
+        else:
+            self._measurements_rejected += 1
+        return is_valid, reason
+
+    @staticmethod
+    def _check_measurement(
+        tec: float,
+        elevation: float,
+        snr: Optional[float]
+    ) -> Tuple[bool, str]:
+        # NaN passes every range comparison below
+        if not (np.isfinite(tec) and np.isfinite(elevation)):
+            return False, f"Not a finite number: TEC {tec}, elevation {elevation}"
+
         # Check elevation angle (avoid multipath)
         if elevation < MIN_ELEVATION_ANGLE:
             return False, f"Elevation too low: {elevation:.1f}° < {MIN_ELEVATION_ANGLE}°"
@@ -344,107 +319,6 @@ class TECCalculator:
             return False, f"SNR too low: {snr:.1f} dB-Hz < {MIN_SNR} dB-Hz"
 
         return True, ""
-
-    def process_observable(
-        self,
-        observable: Dict[str, Any],
-        receiver_position: Optional[ReceiverPosition] = None,
-        satellite_position: Optional[Tuple[float, float, float]] = None
-    ) -> Optional[TECMeasurement]:
-        """
-        Process GNSS observable to produce TEC measurement
-
-        Args:
-            observable: Observable dictionary from RTCM parser
-            receiver_position: Receiver position (overrides default)
-            satellite_position: Satellite position (lat, lon, alt) if known
-
-        Returns:
-            TECMeasurement or None if processing failed
-        """
-        try:
-            # Get receiver position
-            if receiver_position is None:
-                receiver_position = self.receiver_position
-
-            if receiver_position is None:
-                self.logger.warning("No receiver position available")
-                return None
-
-            # Extract observables
-            gnss_type = observable.get('gnss_type', 'GPS')
-            sat_id = observable.get('satellite_id')
-
-            l1_pseudorange = observable.get('l1_pseudorange')
-            l2_pseudorange = observable.get('l2_pseudorange')
-
-            if l1_pseudorange is None or l2_pseudorange is None:
-                return None
-
-            # Get frequencies
-            if gnss_type == 'GPS':
-                f1, f2 = GPS_L1_FREQ, GPS_L2_FREQ
-            elif gnss_type == 'GLONASS':
-                f1, f2 = GLONASS_L1_FREQ, GLONASS_L2_FREQ
-            else:
-                self.logger.warning(f"Unknown GNSS type: {gnss_type}")
-                return None
-
-            # Calculate TEC
-            tec = self.calculate_tec_from_pseudorange(
-                l1_pseudorange, l2_pseudorange, f1, f2
-            )
-
-            # Estimate error (simplified - assume 1m error on each frequency)
-            tec_error = self.estimate_tec_error(1.0, 1.0, f1, f2)
-
-            # Calculate geometry (if satellite position known)
-            if satellite_position is not None:
-                sat_lat, sat_lon, sat_alt = satellite_position
-                azimuth, elevation = self.calculate_azimuth_elevation(
-                    receiver_position.latitude,
-                    receiver_position.longitude,
-                    receiver_position.altitude,
-                    sat_lat, sat_lon, sat_alt
-                )
-            else:
-                # Without satellite position, cannot compute geometry
-                # In production, would fetch ephemeris and compute satellite position
-                self.logger.warning("No satellite position available, skipping")
-                return None
-
-            # Validate measurement
-            snr = observable.get('l1_snr')
-            is_valid, reason = self.validate_measurement(tec, elevation, snr)
-
-            if not is_valid:
-                self.logger.debug(f"Measurement rejected: {reason}")
-                self._measurements_rejected += 1
-                return None
-
-            # Create measurement
-            measurement = TECMeasurement(
-                receiver_lat=receiver_position.latitude,
-                receiver_lon=receiver_position.longitude,
-                receiver_alt=receiver_position.altitude,
-                satellite_lat=sat_lat,
-                satellite_lon=sat_lon,
-                satellite_alt=sat_alt,
-                azimuth=azimuth,
-                elevation=elevation,
-                slant_tec=tec,
-                tec_error=tec_error,
-                timestamp=observable.get('epoch_time', datetime.utcnow()),
-                satellite_id=sat_id,
-                gnss_type=gnss_type
-            )
-
-            self._measurements_processed += 1
-            return measurement
-
-        except Exception as e:
-            self.logger.error(f"Error processing observable: {e}", exc_info=True)
-            return None
 
     @property
     def statistics(self) -> Dict[str, int]:

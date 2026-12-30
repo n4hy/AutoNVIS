@@ -191,8 +191,13 @@ class GridDataSubscriber:
         lon = np.linspace(data['lon_min'], data['lon_max'], n_lon)
         alt = np.linspace(data['alt_min_km'], data['alt_max_km'], n_alt)
 
+        ne_sigma = data.get('ne_sigma_flat')
+
         return {
             'ne_grid': ne_grid,
+            'ne_sigma': (
+                None if ne_sigma is None else np.array(ne_sigma).reshape(shape, order='C')
+            ),
             'lat': lat,
             'lon': lon,
             'alt': alt,

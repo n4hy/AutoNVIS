@@ -2,7 +2,7 @@
 
 ## Overview
 
-Complete implementation of GNSS-TEC (Total Electron Content) real-time data ingestion for the AutoNVIS ionospheric monitoring system. This implementation connects to IGS NTRIP streams, processes RTCM3 messages, calculates slant TEC values, and publishes measurements to the RabbitMQ message queue for assimilation into the SR-UKF filter.
+Real-time GPS TEC (Total Electron Content) for the AutoNVIS ionospheric monitoring system. The ingestion service connects to an NTRIP stream, processes RTCM3 messages, calculates calibrated slant TEC, and publishes it to RabbitMQ. The assimilation service takes it from there into a regional SR-UKF filter.
 
 ## Architecture
 
@@ -24,15 +24,16 @@ Complete implementation of GNSS-TEC (Total Electron Content) real-time data inge
 ┌─────────────────────────────────────────────────────────────┐
 │                   RTCM3 Parser                              │
 │  - Message framing (preamble, length, CRC24Q)               │
-│  - Type 1004: GPS L1/L2 observables                         │
-│  - Type 1012: GLONASS L1/L2 observables                     │
-│  - Type 1005: Station position (ARP)                        │
+│  - Types 1004, 1074-1077: GPS L1/L2 observables             │
+│  - Type 1019: GPS ephemeris                                 │
+│  - Types 1005, 1006: Station position (ARP)                 │
 └───────────────────────┬─────────────────────────────────────┘
                         │ Parsed Observables
                         ▼
 ┌─────────────────────────────────────────────────────────────┐
 │                   TEC Calculator                            │
-│  - Dual-frequency ionospheric delay                         │
+│  - Dual-frequency ionospheric delay, carrier-leveled        │
+│  - Satellite and receiver bias removed                      │
 │  - Geometry computation (azimuth, elevation)                │
 │  - Quality control (elevation mask, SNR threshold)          │
 │  - Error estimation                                         │
@@ -54,9 +55,9 @@ Complete implementation of GNSS-TEC (Total Electron Content) real-time data inge
                         │
                         ▼
 ┌─────────────────────────────────────────────────────────────┐
-│          Filter Orchestrator (15-min cycles)                │
+│          Assimilation Service (15-min cycles)               │
 │  - Collect TEC observations                                 │
-│  - Pass to SR-UKF for state update                          │
+│  - Update the regional SR-UKF, publish proc.grid_ready      │
 └─────────────────────────────────────────────────────────────┘
 ```
 
@@ -89,19 +90,17 @@ async def disconnect()
 - CRC24Q checksum verification
 - Message framing and preamble detection
 - Support for key message types:
-  - Type 1004: GPS L1/L2 extended observables
-  - Type 1012: GLONASS L1/L2 extended observables
-  - Type 1005: Station antenna reference point (ARP)
-  - Types 1019/1020: GPS/GLONASS ephemeris
+  - Types 1004 and 1074 to 1077 (MSM4 to MSM7): GPS L1/L2 observables
+  - Type 1019: GPS ephemeris
+  - Types 1005 and 1006: Station antenna reference point (ARP)
+- GLONASS messages are recognized but not decoded
 
 **Key Methods**:
 ```python
 def add_data(data: bytes) -> List[Dict[str, Any]]
-def _extract_message() -> Optional[Dict[str, Any]]
+def _extract_frame() -> Optional[bytes]
 def _verify_crc(frame: bytes) -> bool
 ```
-
-**Note**: Current implementation uses simplified RTCM3 parsing. For production use, consider integrating the `pyrtcm` library for complete message decoding.
 
 ### 3. TEC Calculator (`src/ingestion/gnss/tec_calculator.py`)
 
@@ -195,7 +194,10 @@ TEC measurements published to `obs.gnss_tec` topic follow this schema:
     "azimuth": 135.5,
     "elevation": 45.0,
     "tec_value": 25.5,
-    "tec_error": 2.5,
+    "tec_error": 1.2,
+    "receiver_bias": -7.0,
+    "receiver_bias_error": 3.1,
+    "station_id": "STATION:0",
     "timestamp": "2026-02-12T20:30:00Z",
     "satellite_id": 12,
     "gnss_type": "GPS"
@@ -203,9 +205,13 @@ TEC measurements published to `obs.gnss_tec` topic follow this schema:
 }
 ```
 
+- `tec_value` is slant TEC in TECU with satellite and receiver bias already removed.
+- `tec_error` (1 sigma) is independent between satellites.
+- `receiver_bias_error` (1 sigma) is shared by all measurements of the station. `receiver_bias` is what was subtracted.
+
 ## Integration with Filter
 
-The existing `TECObservationModel` in `src/assimilation/include/observation_model.hpp` already supports TEC measurements:
+The `TECObservationModel` in `src/assimilation/include/observation_model.hpp` already supports TEC measurements:
 
 ```cpp
 struct TECMeasurement {
@@ -222,11 +228,12 @@ struct TECMeasurement {
 };
 ```
 
-The filter orchestrator (`src/supervisor/filter_orchestrator.py`) will:
-1. Collect TEC measurements during 15-minute cycle
-2. Convert message format to `TECMeasurement` structure
-3. Pass to SR-UKF `update()` step
-4. Integrate slant TEC into 4D electron density state
+The assimilation service (`src/assimilation/service.py`):
+1. Checks each message and keeps the newest per receiver-satellite path
+2. When the supervisor triggers a cycle, drops stale values, paths outside the region and outliers
+3. Subtracts the plasmasphere allowance and builds the error covariance, with receiver bias and plasmasphere errors shared between paths
+4. Updates the SR-UKF, which integrates the electron density along the straight receiver-satellite line
+5. Publishes the grid, its uncertainty and the number of observations used on `proc.grid_ready`
 
 ## Usage
 
@@ -247,7 +254,7 @@ python3 -m src.ingestion.main
 This starts all ingestion services:
 - GOES X-ray monitoring
 - ACE solar wind monitoring
-- **GNSS-TEC monitoring** (newly implemented)
+- **GNSS-TEC monitoring**
 
 ### Testing
 
@@ -281,7 +288,7 @@ All required packages are in `requirements.txt`:
 ### Data Rates
 - **NTRIP stream bandwidth**: ~1-5 kB/s (depends on station count)
 - **RTCM3 message rate**: ~1-10 Hz (varies by caster)
-- **TEC measurements**: ~10-50 per minute per station
+- **TEC measurements**: 2 per minute for each satellite in use
 - **Network latency**: 50-500 ms (depends on caster location)
 
 ### Resource Usage
@@ -293,27 +300,21 @@ All required packages are in `requirements.txt`:
 - **Elevation mask**: 10° (reduces multipath errors)
 - **TEC range**: 0-300 TECU (sanity check)
 - **SNR threshold**: 20 dB-Hz (signal quality)
-- **Expected accuracy**: 2-5 TECU (typical pseudorange-based TEC)
+- **Accuracy**: one recorded station-day (BLA1, December 28, 2026) agreed with an independent calculation to 1.6 TECU RMS in vertical TEC. The receiver bias stays uncertain by about 2.5 TECU
 
 ## Known Limitations and Future Work
 
 ### Current Limitations
 
-1. **Simplified RTCM3 Parser**
-   - Current implementation parses message framing but uses simplified observable extraction
-   - Production deployment should integrate `pyrtcm` library for complete decoding
+1. **GPS Only**
+   - GLONASS, Galileo and BeiDou observations are ignored
 
-2. **Satellite Position**
-   - Requires external ephemeris data or real-time computation
-   - Could integrate with IGS ephemeris products or broadcast ephemeris from RTCM messages
+2. **Single Station**
+   - Configured for a single NTRIP mountpoint
+   - The assimilation service accepts several stations; the ingestion service reads one
 
-3. **Single Station**
-   - Currently configured for single NTRIP mountpoint
-   - Could extend to multiple stations for regional coverage
-
-4. **Carrier Phase TEC**
-   - Implemented but not used (integer ambiguity resolution needed)
-   - Future: Add ambiguity-resolved carrier phase TEC for higher precision
+3. **Receiver Calibration Is Not Saved**
+   - After a restart it takes about an hour before TEC is published again
 
 ### Future Enhancements
 
@@ -321,24 +322,12 @@ All required packages are in `requirements.txt`:
    - Connect to multiple NTRIP mountpoints
    - Aggregate TEC from regional networks (CORS, IGS)
 
-2. **Vertical TEC Conversion**
-   - Convert slant TEC to vertical TEC using mapping functions
-   - Estimate TEC at ionospheric pierce point (IPP)
-
-3. **Cycle Slip Detection**
-   - Implement Melbourne-Wübbena and geometry-free combinations
-   - Detect and flag carrier phase discontinuities
-
-4. **Differential Code Biases (DCB)**
-   - Account for satellite and receiver DCB
-   - Use CODE global DCB products
-
-5. **Real-Time Quality Metrics**
+2. **Real-Time Quality Metrics**
    - Compute multipath indicators
    - Track lock time and phase continuity
    - Generate quality flags for filter weighting
 
-6. **Integration with Ionosonde**
+3. **Integration with Ionosonde**
    - Combine TEC with ionosonde hmF2/foF2 measurements
    - Improve vertical electron density profile estimation
 
@@ -375,13 +364,8 @@ RTCM3 CRC check failed
 ### No TEC Measurements
 
 **Problem**: Receiving data but no TEC published
-```
-Received 20 observables from station 1001
-```
 
-**Solution**: Missing satellite positions
-- Current implementation requires satellite ephemeris
-- Implement ephemeris handling or use IGS precise ephemeris products
+**Solution**: Read the once-a-minute status line in the ingestion log. It counts the satellites not used by reason, such as `receiver bias not settled` or `no usable ephemeris`
 
 ### Low Data Rate
 

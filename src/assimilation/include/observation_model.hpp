@@ -84,13 +84,16 @@ public:
      * @param lon_grid Longitude grid (deg)
      * @param alt_grid Altitude grid (km)
      * @param method TEC integration method (default: LINEAR)
+     * @param topside_scale_height_km Exponential decay height of the electron
+     *        density above the top of the grid (km). Zero ignores that part.
      */
     TECObservationModel(
         const std::vector<TECMeasurement>& measurements,
         const std::vector<double>& lat_grid,
         const std::vector<double>& lon_grid,
         const std::vector<double>& alt_grid,
-        TECIntegrationMethod method = TECIntegrationMethod::LINEAR
+        TECIntegrationMethod method = TECIntegrationMethod::LINEAR,
+        double topside_scale_height_km = 0.0
     );
 
     Eigen::VectorXd forward(const StateVector& state) const override;
@@ -136,8 +139,9 @@ public:
     /**
      * @brief Compute TEC using linear (straight-line) path integration
      *
-     * Simple vertical integration at receiver location, scaled by
-     * obliquity factor for slant path.
+     * Integrates along the straight receiver-satellite line: at each grid
+     * altitude the electron density is interpolated where the line crosses
+     * that altitude. Satellite direction comes from azimuth and elevation.
      *
      * @param meas TEC measurement
      * @param state Current state
@@ -174,6 +178,7 @@ private:
     std::vector<double> alt_grid_;
 
     TECIntegrationMethod method_;
+    double topside_scale_height_km_;
     std::shared_ptr<propagation::RayTracer3D> ray_tracer_;
 
     // Frequency for ray tracing (L1 GPS frequency by default)

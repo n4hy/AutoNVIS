@@ -186,6 +186,32 @@ def slant_path_integral(lat1: float, lon1: float, alt1: float,
     return tec_tecu
 
 
+def ionospheric_pierce_point(
+    lat: float, lon: float, azimuth: float, elevation: float, shell_km: float
+) -> Tuple[float, float]:
+    """
+    Where a line of sight from the ground crosses a thin shell
+
+    Args:
+        lat, lon: Observer position (degrees)
+        azimuth, elevation: Direction (degrees)
+        shell_km: Shell altitude (km)
+
+    Returns:
+        (latitude, longitude) of the crossing in degrees. The longitude is
+        continuous with the observer's, so it can lie outside ±180.
+    """
+    el, az = np.radians(elevation), np.radians(azimuth)
+    ratio = EARTH_RADIUS_KM / (EARTH_RADIUS_KM + shell_km)
+    psi = np.pi / 2 - el - np.arcsin(ratio * np.cos(el))
+    lat0 = np.radians(lat)
+    lat_ipp = np.arcsin(
+        np.sin(lat0) * np.cos(psi) + np.cos(lat0) * np.sin(psi) * np.cos(az)
+    )
+    lon_offset = np.arcsin(np.sin(psi) * np.sin(az) / np.cos(lat_ipp))
+    return float(np.degrees(lat_ipp)), float(lon + np.degrees(lon_offset))
+
+
 def normalize_longitude(lon: float) -> float:
     """
     Normalize longitude to [-180, 180] range

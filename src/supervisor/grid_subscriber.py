@@ -10,12 +10,18 @@ and caches the latest grid for async retrieval by the system orchestrator.
 
 import asyncio
 import threading
-from queue import Queue
-from typing import Optional, Tuple, Dict, Any
+from typing import Callable, Optional, Tuple, Dict, Any
 import numpy as np
-from datetime import datetime, timedelta
+from datetime import datetime
 
-from src.common.message_queue import MessageQueueClient, Topics, Message
+from src.common.message_queue import (
+    Message,
+    MessageQueueClient,
+    QueueConsumer,
+    Subscription,
+    Topics,
+    create_mq_client,
+)
 from src.common.logging_config import ServiceLogger
 
 
@@ -28,14 +34,19 @@ class GridSubscriber:
     system orchestrator during the propagation phase.
     """
 
-    def __init__(self, mq_client: MessageQueueClient):
+    def __init__(
+        self,
+        connect: Callable[[], MessageQueueClient] = create_mq_client,
+        queue_name: Optional[str] = "propagation_grid_subscriber"
+    ):
         """
         Initialize grid subscriber.
 
         Args:
-            mq_client: Message queue client for subscribing
+            connect: Creates the message queue client this subscriber uses
+            queue_name: Queue to read. Subscribers that name the same queue share
+                its messages; None creates a private one.
         """
-        self.mq_client = mq_client
         self.logger = ServiceLogger("supervisor", "grid_subscriber")
 
         # Latest grid storage (thread-safe)
@@ -44,7 +55,17 @@ class GridSubscriber:
         self.grid_lock = threading.Lock()
 
         # Background subscription
-        self.subscriber_thread: Optional[threading.Thread] = None
+        self.consumer = QueueConsumer(
+            "grid_subscriber",
+            [
+                Subscription(
+                    Topics.PROC_GRID_READY,
+                    self._on_grid_message,
+                    queue_name
+                )
+            ],
+            connect
+        )
         self.running = False
 
         # Statistics
@@ -58,12 +79,7 @@ class GridSubscriber:
             return
 
         self.running = True
-        self.subscriber_thread = threading.Thread(
-            target=self._consume_thread,
-            daemon=True,
-            name="GridSubscriber"
-        )
-        self.subscriber_thread.start()
+        self.consumer.start()
         self.logger.info("Grid subscriber started")
 
     def stop(self):
@@ -72,10 +88,7 @@ class GridSubscriber:
             return
 
         self.running = False
-        self.mq_client.stop_consuming()
-
-        if self.subscriber_thread:
-            self.subscriber_thread.join(timeout=5)
+        self.consumer.stop()
 
         self.logger.info(
             f"Grid subscriber stopped: "
@@ -169,6 +182,13 @@ class GridSubscriber:
             )
             return False
 
+        ne_sigma = data.get('ne_sigma_flat')
+        if ne_sigma is not None and len(ne_sigma) != expected_size:
+            self.logger.error(
+                f"Uncertainty size mismatch: expected {expected_size}, got {len(ne_sigma)}"
+            )
+            return False
+
         # Validate electron density values are reasonable
         ne_flat = data['ne_grid_flat']
         if not all(isinstance(x, (int, float)) for x in ne_flat):
@@ -212,8 +232,14 @@ class GridSubscriber:
         lon = np.linspace(data['lon_min'], data['lon_max'], n_lon)
         alt = np.linspace(data['alt_min_km'], data['alt_max_km'], n_alt)
 
+        ne_sigma = data.get('ne_sigma_flat')
+
         return {
             'ne_grid': ne_grid,
+            'ne_sigma': (
+                None if ne_sigma is None else np.array(ne_sigma).reshape(shape, order='C')
+            ),
+            'request_id': data.get('request_id'),
             'lat': lat,
             'lon': lon,
             'alt': alt,
@@ -226,30 +252,32 @@ class GridSubscriber:
             'filter_converged': data.get('filter_converged', False)
         }
 
-    def _consume_thread(self):
-        """Background thread function for consuming grid messages."""
-        try:
-            # Subscribe to proc.grid_ready topic
-            self.mq_client.subscribe(
-                topic_pattern=Topics.PROC_GRID_READY,
-                callback=self._on_grid_message,
-                queue_name="propagation_grid_subscriber"
-            )
+    async def wait_for_request(
+        self,
+        request_id: str,
+        timeout: float
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Wait for the grid that answers one assimilation request.
 
-            self.logger.info(
-                f"Subscribed to {Topics.PROC_GRID_READY}, starting consumption"
-            )
+        Args:
+            request_id: Identifier sent with the cycle trigger
+            timeout: Maximum wait time (seconds)
 
-            # Start consuming (blocks until stop_consuming called)
-            self.mq_client.start_consuming()
-
-        except Exception as e:
-            self.logger.error(
-                f"Grid subscriber thread error: {e}",
-                exc_info=True
-            )
-        finally:
-            self.logger.info("Grid subscriber thread exiting")
+        Returns:
+            Grid data with metadata, or None if it did not arrive in time
+        """
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        while loop.time() < deadline:
+            with self.grid_lock:
+                if (
+                    self.latest_grid is not None
+                    and self.latest_grid['request_id'] == request_id
+                ):
+                    return self.latest_grid
+            await asyncio.sleep(0.2)
+        return None
 
     async def get_latest_grid(
         self,

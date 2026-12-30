@@ -2,7 +2,7 @@
 
 **Architecture for Autonomous Near Vertical Incidence Skywave (NVIS) Propagation Prediction (2025-2026)**
 
-**Version:** 0.4.5 | **Status:** ✅ Production Ready (Filter Core + RTS Smoother + HDF5 Persistence + GIRO Ionosonde + Ray-Traced TEC + Historical Validation + IONORT Ray Tracing + Web Dashboard + Vogler-Hoffmeyer Channel Model + Solar Imaging + GPU Acceleration) | **Last Updated:** March 24, 2026
+**Version:** 0.4.5 | **Status:** In development. The live filter covers a region around one site, not the globe, and GPS TEC is the only observation it assimilates (see [Live TEC Assimilation](#4-live-tec-assimilation)) | **Last Updated:** March 24, 2026
 
 [![Build Status](https://img.shields.io/badge/build-passing-brightgreen)]()
 [![Tests](https://img.shields.io/badge/tests-98%25%20passing-brightgreen)]()
@@ -25,7 +25,7 @@
   - [SR-UKF Assimilation Engine](#1-sr-ukf-assimilation-engine)
   - [Autonomous Supervisor Module](#2-autonomous-supervisor-module)
   - [PHaRLAP Propagation Engine](#3-pharlap-propagation-engine)
-  - [GNSS-TEC Real-Time Ingestion](#4-gnss-tec-real-time-ingestion)
+  - [Live TEC Assimilation](#4-live-tec-assimilation)
   - [Web Dashboard](#5-web-dashboard-real-time-monitoring)
   - [PyQt TEC Display](#6-pyqt-tec-display-application)
   - [PyQt HF Propagation Display](#7-pyqt-hf-propagation-display-application)
@@ -57,9 +57,9 @@
 ### What is Auto-NVIS?
 
 An **autonomous, unattended ionospheric monitoring and HF propagation forecasting system** that combines:
-- Real-time GNSS-TEC and ionosonde measurements
+- Real-time GPS TEC measurements
 - Advanced nonlinear state estimation (Square-Root UKF)
-- Physics-based background models
+- A Chapman-layer background model
 - **IONORT-style 3D magnetoionic ray tracing** with multiple integrators
 - **Homing algorithm** for automatic path finding (winner triplets)
 - Automatic space weather event response
@@ -125,9 +125,8 @@ An **autonomous, unattended ionospheric monitoring and HF propagation forecastin
 
 ✅ **Fully Autonomous** - Operates 24/7 without human intervention
 ✅ **Numerically Stable** - Guaranteed positive-definite covariance (SR-UKF)
-✅ **Real-Time Data Assimilation** - GNSS-TEC and ionosonde ingestion operational
+✅ **Real-Time Data Assimilation** - GPS TEC in a region around the configured site (ionosonde data is not assimilated live)
 ✅ **Space Weather Adaptive** - Automatic QUIET ↔ SHOCK mode switching
-✅ **Memory Efficient** - 100× reduction via localization (640 GB → 2 GB)
 ✅ **RTS Smoother** - Fixed-interval backward pass for improved historical estimates
 ✅ **HDF5 Persistence** - Checkpoint save/load with compression and auto-cleanup
 ✅ **GIRO Ionosonde Integration** - 27 global stations with DIDBase CSV parsing
@@ -152,14 +151,13 @@ An **autonomous, unattended ionospheric monitoring and HF propagation forecastin
 
 | Capability | Specification |
 |------------|--------------|
-| **Grid Resolution** | 73×73×55 (lat × lon × alt) = 293,096 points |
-| **Spatial Coverage** | ±60° latitude, global longitude, 60-600 km altitude |
+| **Live Filter Region** | 1200 × 1200 km around the configured site by default; center, size and resolution are configurable. Not global |
+| **Live Filter Grid** | 9×9×28 (lat × lon × alt) by default: 150 km horizontally, 60-600 km altitude in 20 km steps |
 | **Update Frequency** | 15-minute cycles |
-| **TEC Accuracy** | 2-5 TECU (typical) |
-| **Cycle Latency** | ~6 minutes (predict + update) |
-| **Memory Usage** | ~2 GB (with localization) |
+| **Cycle Latency** | About 5-15 seconds on 4 cores with the default region |
+| **Memory Usage** | Under 1 GB with the default region. The covariance is dense, so it grows with the square of the number of grid points: a global 73×73×55 grid would need about 690 GB |
 | **Operational Modes** | QUIET (smoother allowed) / SHOCK (forward filter only) |
-| **Data Sources** | GNSS-TEC (NTRIP), GOES X-ray, ACE solar wind |
+| **Data Sources** | Assimilated: GPS TEC (NTRIP). Also ingested: GloTEC maps, GOES X-ray, ACE solar wind |
 
 ### Quick Numbers
 
@@ -167,9 +165,7 @@ An **autonomous, unattended ionospheric monitoring and HF propagation forecastin
 - **8,000** lines of test code (426 brutal tests)
 - **467/476** tests passing (98% pass rate)
 - **0** filter divergences in validation
-- **100×** memory reduction from localization
-- **~6 min** per filter cycle (full grid)
-- **2 GB** RAM usage (production grid)
+- **5-15 s** per filter cycle, under **1 GB** RAM (default live region)
 - **5 channel presets** (NTIA 90-255 conditions)
 - **3 integrators** (RK4, Adams-Bashforth, RK45 Dormand-Prince)
 - **27 ionosonde stations** (global GIRO network)
@@ -195,7 +191,7 @@ The system does not rely solely on:
 - Empirical statistics (which fail during anomalies)
 - Raw observational data (which is often sparse and noisy)
 
-Instead, Auto-NVIS uses a **Square-Root Unscented Kalman Filter (SR-UKF)** to assimilate real-time observations into physics-based background models (IRI-2020 or NeQuick-G), ensuring outputs that are both physically valid and observationally accurate.
+Instead, Auto-NVIS uses a **Square-Root Unscented Kalman Filter (SR-UKF)** to assimilate real-time observations into a Chapman-layer background model, giving outputs that are both physically valid and observationally accurate.
 
 ## Quick Start
 
@@ -216,12 +212,12 @@ python3 demo_standalone.py
 
 ### Implementation Status
 
-✅ **PRODUCTION READY - Core Filter System (Phases 1-7 Complete):**
+**Core Filter System (Phases 1-7):**
 
 **Phase 1: SR-UKF Core Implementation**
 - Square-Root Unscented Kalman Filter (C++17/Eigen)
 - Adaptive covariance inflation (NIS-based)
-- Gaspari-Cohn covariance localization (500 km radius)
+- Gaspari-Cohn covariance localization (500 km radius; not used by the live filter)
 - Numerical stability guarantees (Cholesky propagation)
 - Status: ✅ 100% unit tests passing
 
@@ -229,7 +225,7 @@ python3 demo_standalone.py
 - TEC observation model (slant path integration)
 - Ionosonde observation model (foF2/hmF2)
 - Quality control and validation
-- Status: ✅ Complete (TEC model needs refinement for production)
+- Status: ✅ Implemented. Only TEC is used by the live filter
 
 **Phase 3: Physics Models**
 - Gauss-Markov perturbation model
@@ -263,13 +259,11 @@ python3 demo_standalone.py
 - End-to-end demonstration
 - Status: ✅ Complete (9/9 cycles successful)
 
-**Phase 8: GNSS-TEC Real-Time Ingestion** ✅ **COMPLETE**
-- NTRIP client (IGS stream connection)
-- RTCM3 parser (message framing and CRC)
-- TEC calculator (dual-frequency pseudorange)
-- RabbitMQ message queue integration
-- Quality control (elevation mask, SNR threshold)
-- Status: ✅ Complete with unit tests
+**Phase 8: Live TEC Assimilation**
+- NTRIP client, RTCM3 decoding of GPS observations (1004, MSM4-7), ephemerides and station position
+- Slant TEC with carrier-phase leveling, satellite and receiver bias removed
+- Assimilation service that updates a regional grid and publishes it with its uncertainty
+- Status: works end to end with live and recorded stations. GPS only, one station at a time
 
 **Phase 9: Comprehensive Test Suite** ✅ **COMPLETE**
 - Brutal test runner (`run_brutal_tests.py`) with performance tracking
@@ -412,7 +406,7 @@ python3 demo_standalone.py
                              ▼
                    ┌──────────────────┐
                    │ 3D Ne Grid       │
-                   │ (73×73×55)       │
+                   │ (regional)       │
                    └─────────┬────────┘
                              │
 ┌────────────────────────────┼───────────────────────────────────┐
@@ -440,14 +434,15 @@ python3 demo_standalone.py
 ### Component Interaction Flow
 
 **Normal Operations (QUIET Mode)**:
-1. GNSS-TEC data arrives via NTRIP stream → RTCM3 parser → TEC calculator
-2. TEC measurements published to `obs.gnss_tec` queue
-3. Every 15 minutes, orchestrator triggers filter cycle
+1. GPS data arrives via NTRIP stream → RTCM3 parser → calibrated slant TEC
+2. TEC measurements published to `obs.gnss_tec`
+3. Every 15 minutes, the supervisor asks the assimilation service for a cycle (`ctrl.cycle_trigger`)
 4. Mode controller checks X-ray flux (< 1e-5 W/m²) → QUIET mode
-5. Filter runs PREDICT step with Gauss-Markov model
-6. Filter runs UPDATE step assimilating TEC observations
-7. Conditional smoother activates if trace(P) > threshold
-8. Updated Ne grid published for ray tracing
+5. Filter runs PREDICT step: the estimate relaxes toward the background model
+6. Filter runs UPDATE step assimilating TEC observations. Without usable TEC it skips this step and says so in its log
+7. Updated regional Ne grid, its uncertainty and the number of TEC observations used are published on `proc.grid_ready` for ray tracing
+
+The smoother is not part of the live cycle.
 
 **Solar Flare Response (SHOCK Mode)**:
 1. GOES detects M1+ flare (X-ray flux ≥ 1e-5 W/m²)
@@ -463,8 +458,8 @@ python3 demo_standalone.py
 ┌─────────────────────────────────────────────────────────────┐
 │                    DATA INGESTION LAYER                      │
 ├─────────────────────────────────────────────────────────────┤
-│  • GNSS-TEC Stream (RTCM/Ntrip IGS)                    ✅   │
-│  • Ionosonde Data (GIRO/DIDBase 27 stations)           ✅   │
+│  • GPS TEC Stream (RTCM/Ntrip)                         ✅   │
+│  • Ionosonde Data (not part of the live path)          ⏸️   │
 │  • Space Weather (GOES X-Ray / ACE Solar Wind)         ✅   │
 └────────────────────┬────────────────────────────────────────┘
                      │
@@ -472,7 +467,7 @@ python3 demo_standalone.py
 │                   CORE PROCESSING LAYER                      │
 ├─────────────────────────────────────────────────────────────┤
 │  • Assimilation Engine (SR-UKF State Estimation)       ✅   │
-│    └─ Updates 4D Electron Density Grid                      │
+│    └─ Updates Regional Electron Density Grid                │
 │  • Propagation Physics (PHaRLAP 3D Ray Tracing)        ⏸️   │
 │    └─ Multi-threaded Hamiltonian Solver                     │
 │  • Supervisor Logic (Shock/Quiet Mode Switching)       ✅   │
@@ -493,7 +488,7 @@ Legend: ✅ Complete | ⏸️ Pending
 
 ### 1. SR-UKF Assimilation Engine
 
-The "brain" of the autonomous system maintains a four-dimensional (latitude, longitude, altitude, time) model of ionospheric electron density.
+The "brain" of the autonomous system maintains a model of ionospheric electron density (latitude, longitude, altitude) over a region around the configured site.
 
 **Why SR-UKF?**
 - **Numerical Stability**: Guarantees positive semi-definite covariance matrices by propagating the Cholesky factor (S) directly
@@ -502,9 +497,9 @@ The "brain" of the autonomous system maintains a four-dimensional (latitude, lon
 
 **Execution Cycle**: Every 15 minutes
 1. Generate sigma points from current state and covariance
-2. Propagate through nonlinear physics model (IRI-2020)
-3. Update with incoming GNSS-TEC and ionosonde observations
-4. Output 3D electron density grid
+2. Relax toward the Chapman-layer background for the current time
+3. Update with incoming GPS TEC observations
+4. Publish the 3D electron density grid with its uncertainty
 
 ### 2. Autonomous Supervisor Module
 
@@ -540,47 +535,63 @@ Deterministic 3D ray-tracing engine for NVIS predictions:
 - **Coverage Maps**: Signal strength predictions across operational area
 - **Blackout Warnings**: When LUF exceeds MUF (NVIS "Dead Zone")
 
-### 4. GNSS-TEC Real-Time Ingestion
+### 4. Live TEC Assimilation
 
-Operational system for real-time Total Electron Content (TEC) measurement from GNSS satellites:
+GPS signals are delayed by the electrons they cross. Comparing the L1 and L2 frequencies gives the total electron content (TEC) along each path, which corrects the electron density estimate.
+
+**What it does and does not tell you**:
+- **The live filter is regional, not global.** It covers a box around the configured site. Outside it there is no estimate.
+- **TEC says little about peak height.** It measures the total number of electrons along a path, so it corrects how much ionization there is. How that is spread over altitude, including the height of the peak, still comes mostly from the background model. Fixing the height needs a sounder.
+- GPS TEC includes electrons above the grid. An exponential topside and a fixed plasmasphere allowance (3 ± 2 TECU vertical by default) account for them.
 
 **Data Pipeline**:
-1. **NTRIP Client** - Connects to IGS NTRIP casters (www.igs-ip.net)
-2. **RTCM3 Parser** - Decodes binary RTCM3 messages (Types 1004, 1012, 1005)
-3. **TEC Calculator** - Computes ionospheric delay from dual-frequency observables
-4. **Message Queue** - Publishes to RabbitMQ `obs.gnss_tec` topic (supports vhost configuration)
-5. **Filter Integration** - SR-UKF assimilates TEC into electron density grid
+1. **NTRIP Client** - Connects to any NTRIP 2.0 caster and keeps reconnecting (`src/ingestion/gnss/ntrip_client.py`)
+2. **RTCM3 Parser** - Decodes GPS observations (1004, 1074-1077), ephemerides (1019) and station position (1005, 1006). GLONASS and other systems are not decoded (`rtcm3_parser.py`)
+3. **Geometry** - Satellite position from the broadcast ephemeris, then azimuth and elevation (`gps_orbits.py`)
+4. **Slant TEC** - Pseudorange TEC smoothed with the carrier phase (`tec_calculator.py`, `carrier_leveling.py`)
+5. **Calibration** - Satellite bias from the broadcast group delay; receiver bias estimated from the station's own data (`receiver_bias.py`)
+6. **Assimilation** - `src/assimilation/service.py` updates the regional filter and publishes the grid
 
 **TEC Calculation Physics**:
 ```
 TEC = (f₁² × f₂²) / (40.3 × (f₁² - f₂²)) × (P₂ - P₁)
 ```
-where P₁, P₂ are GPS L1/L2 pseudoranges and TEC is in TECU (10¹⁶ el/m²)
+where P₁, P₂ are GPS L1/L2 pseudoranges in meters. The formula gives electrons/m²; TEC is published in TECU (1 TECU = 10¹⁶ electrons/m²).
 
-**Key Features**:
-- Async I/O architecture (aiohttp)
-- Automatic reconnection with exponential backoff
-- CRC24Q checksum verification
-- Quality control (elevation > 10°, SNR > 20 dB-Hz, 0 < TEC < 300 TECU)
-- Coordinate transformations (ECEF ↔ WGS84 geodetic)
-- Azimuth/elevation computation for observation geometry
+**Receiver calibration takes time.** A receiver's own bias can exceed the TEC. After a start it takes roughly an hour of data before TEC is published, and it keeps improving for several hours. A restart begins again. The remaining uncertainty is published with every measurement and counts as an error that all paths of that receiver share.
 
-**Performance**:
-- NTRIP stream: 1-5 kB/s bandwidth
-- Message rate: 1-10 Hz (varies by caster)
-- TEC measurements: 10-50 per minute per station
-- Latency: 50-500 ms (network dependent)
-- CPU usage: <5% single core
-- Memory: ~50 MB
+**When TEC is missing, stale or bad**, the service keeps publishing. The estimate relaxes toward the background model, its uncertainty grows, and the log says why:
+```
+Cycle cycle_0007: used 0 TEC observations (9 messages received; rejected: 8 stale, 1 invalid); ... Continuing toward the background model because no TEC was usable
+```
 
-**Components**:
-- `src/ingestion/gnss/ntrip_client.py` - NTRIP protocol implementation
-- `src/ingestion/gnss/rtcm3_parser.py` - RTCM3 message framing
-- `src/ingestion/gnss/tec_calculator.py` - Dual-frequency TEC calculation
-- `src/ingestion/gnss/gnss_tec_client.py` - High-level orchestration
-- `tests/unit/test_gnss_tec.py` - Comprehensive test suite
+**Configuration** (`config/production.yml`):
+```yaml
+propagation:
+  tx_lat: 37.207294    # the site, here Kentland Farm, Virginia
+  tx_lon: -80.592056
 
-**Status**: ✅ Complete and tested (see `GNSS_TEC_QUICKSTART.md`)
+assimilation:
+  # center_lat / center_lon default to the site above
+  size_km: 1200.0
+  resolution_km: 150.0
+  alt_step_km: 20.0
+
+data_sources:
+  ntrip_host: caster.example.org
+  ntrip_port: 2101
+  ntrip_mountpoint: STATION
+  # ntrip_ephemeris_mountpoint: EPHEMERIDES  # if the station sends no 1019
+  # gps_p1c1_bias_file: P1C1.DCB  # from CODE, for receivers without P(Y) code on L1
+```
+The station should lie within a few hundred kilometers of the site. Cycle time grows with roughly the cube of the number of grid points, so halving `resolution_km` makes a cycle about 50 times slower.
+
+**Without a caster**, replay a recorded RINEX 2 file, for example from a NOAA CORS station, through the same path:
+```bash
+python3 scripts/replay_gnss_tec.py observations.26o navigation.26n
+```
+
+**Accuracy**: with one station-day of recorded data from Blacksburg, Virginia (BLA1, December 28, 2026), vertical TEC agreed with an independent calculation to 1.6 TECU RMS and with NOAA's GloTEC map to 2.6 TECU RMS. A live station with a noisier code signal (56MOUS, France) agreed with GloTEC to 1.5 TECU RMS over four satellites. Right after a reconnect such a station can be off by 10 TECU or more, because every pass starts to average again.
 
 ### 5. Web Dashboard (Real-Time Monitoring)
 
@@ -1813,14 +1824,7 @@ python3 -c "from src.assimilation.python.autonvis_filter import AutoNVISFilter; 
 | Full cycle | <10 ms | Predict + update |
 | Mode switch | Negligible | Flag update only |
 
-**Full Production Grid (73×73×55 = 293,096 state variables)**:
-| Operation | Time | Notes |
-|-----------|------|-------|
-| Predict step | 260-340 sec | Dominant computational cost |
-| Update step | ~6 sec | With 500 km localization |
-| Localization matrix | ~2 sec | Sparse computation |
-| State extraction | ~10 ms | Grid conversion |
-| **Total cycle** | **~6 min** | **Fits in 15-min budget** |
+**Default Live Region (9×9×28 = 2,269 state variables)**: a full cycle takes about 5-15 seconds on 4 cores, most of it in the predict step.
 
 **Scaling Analysis**:
 - State dimension: O(n³) for 3D grid
@@ -1838,23 +1842,14 @@ python3 -c "from src.assimilation.python.autonvis_filter import AutoNVISFilter; 
 
 ### Memory Usage
 
-**Full Grid (73×73×55)**:
-| Component | Without Localization | With Localization (500 km) |
-|-----------|---------------------|---------------------------|
-| State vector | 2.2 MB | 2.2 MB |
-| Sqrt covariance | **640 GB** | **480 MB** |
-| Localization matrix | N/A | 120 MB (sparse) |
-| State history (lag-3) | Infeasible | ~1.5 GB |
-| **Total** | **~640 GB** | **~2 GB** |
-
-**Memory Reduction**: **100× savings** from Gaspari-Cohn localization
+The covariance is stored as a dense matrix. It takes about 40 MB for the default live region and would take about 690 GB for a global 73×73×55 grid, so the filter cannot run globally.
 
 ### Data Throughput
 
 **GNSS-TEC Ingestion**:
 - NTRIP stream: 1-5 kB/s
 - RTCM messages: 1-10 Hz
-- TEC measurements: 10-50 per minute
+- TEC measurements: 2 per minute for each satellite in use
 - Queue throughput: <1 kB/s
 
 **Space Weather Monitoring**:
@@ -1940,7 +1935,15 @@ python3 -m src.ingestion.gnss.gnss_tec_client
 python3 -m src.ingestion.space_weather.goes_xray_client
 ```
 
-**Supervisor Service**:
+**Assimilation Service** (needs the C++ bindings, see [Build & Test](#build--test)):
+```bash
+python3 -m src.assimilation.service
+
+# Summary of the last cycle
+curl http://localhost:50051/status
+```
+
+**Supervisor Service** (triggers the cycles, so run it together with ingestion and assimilation):
 ```bash
 # Full supervisor (requires RabbitMQ)
 python3 -m src.supervisor.main
@@ -2006,6 +2009,7 @@ export LOG_LEVEL="DEBUG"
 - `ctrl.cycle_trigger` - Filter cycle triggers
 
 **Output**:
+- `proc.grid_ready` - Regional electron density grid, its uncertainty and the TEC observations used
 - `out.frequency_plan` - ALE frequency plans
 - `out.coverage_map` - SNR heatmaps
 - `out.alert` - System alerts
@@ -2179,12 +2183,10 @@ Connected to NTRIP but no TEC published
 ```
 
 **Solutions**:
-- Check if station position received (RTCM Type 1005)
-- Verify satellite ephemeris available
-- Lower elevation mask temporarily (testing only):
-  ```python
-  MIN_ELEVATION_ANGLE = 5.0  # in tec_calculator.py
-  ```
+- Read the ingestion log. Once a minute it says how many measurements were published, how well the receiver bias is known, and why satellites were not used
+- `receiver bias not settled`: normal for about the first hour after a start
+- `no usable ephemeris`: the station sends no RTCM 1019. Set `ntrip_ephemeris_mountpoint`
+- `no station position yet`: the stream lacks RTCM 1005 and 1006
 - Monitor parser statistics: `client.statistics['rtcm_parser']`
 
 ### Getting Help
@@ -2274,12 +2276,12 @@ stats = gnss_client.statistics
    - End-to-end demonstration
    - Outcome: 9/9 successful autonomous cycles
 
-8. **Phase 8: GNSS-TEC Ingestion** (Complete - Feb 13, 2026)
+8. **Phase 8: GNSS-TEC Ingestion** (Started Feb 13, 2026; working end to end since Dec 30, 2026)
    - NTRIP client implementation
-   - RTCM3 parser (CRC verification)
-   - TEC calculator (dual-frequency)
-   - RabbitMQ integration
-   - Outcome: Real-time TEC data pipeline operational
+   - RTCM3 decoding (GPS observations, ephemerides, station position)
+   - Calibrated slant TEC (dual-frequency, carrier-leveled, biases removed)
+   - RabbitMQ integration and live assimilation service
+   - Outcome: GPS TEC corrects a regional electron density grid
 
 9. **Phase 9: Comprehensive Test Suite** (Complete - Feb 14, 2026, Updated Mar 16, 2026)
    - Brutal test runner with performance tracking
@@ -2389,12 +2391,12 @@ stats = gnss_client.statistics
 | **Conditional Smoother** | NEVER during SHOCK | ✅ 0/4 activations |
 | **RTS Smoother** | Square-root backward pass | ✅ Implemented |
 | **HDF5 Persistence** | Checkpoint save/load | ✅ Implemented |
-| **GNSS-TEC Ingestion** | TEC accuracy 2-5 TECU | ✅ Implemented |
+| **GNSS-TEC Ingestion** | TEC accuracy 2-5 TECU | ✅ GPS, checked against one recorded station-day |
 | **GIRO Integration** | 27 ionosonde stations | ✅ Implemented |
 | **Ray-Traced TEC** | IPP + trilinear interpolation | ✅ Implemented |
 | **Historical Validation** | Event replay + metrics | ✅ Implemented |
-| **Memory Efficiency** | <10 GB RAM | ✅ 2 GB with localization |
-| **Cycle Performance** | <15 min per cycle | ✅ ~6 min |
+| **Memory Efficiency** | <10 GB RAM | ✅ Under 1 GB for the default region |
+| **Cycle Performance** | <15 min per cycle | ✅ 5-15 s for the default region |
 | **Test Infrastructure** | Comprehensive test suite | ✅ 426 tests |
 | **Test Pass Rate** | >90% passing | ✅ 94% (401/426) |
 | **CPU Stress Tests** | System integration working | ✅ 110s runtime |
@@ -2403,7 +2405,7 @@ stats = gnss_client.statistics
 
 - ✅ **Feb 11, 2026**: SR-UKF core operational
 - ✅ **Feb 12, 2026**: Full system integration complete
-- ✅ **Feb 13, 2026**: GNSS-TEC ingestion operational
+- ✅ **Dec 30, 2026**: GPS TEC reaches the live filter (the February 13 version never published any)
 - ✅ **Feb 14, 2026**: Comprehensive test suite foundation (233 tests)
 - ✅ **Feb 14, 2026**: Dashboard & RabbitMQ vhost support complete
 - ✅ **Feb 16, 2026**: PyQt TEC Display and Space Weather Display applications complete
@@ -2515,9 +2517,9 @@ import numpy as np
 from datetime import datetime
 
 # Define grid
-lat = np.linspace(-60, 60, 73)
-lon = np.linspace(-180, 180, 73)
-alt = np.linspace(60, 600, 55)
+lat = np.linspace(32, 42, 9)
+lon = np.linspace(-87, -74, 9)
+alt = np.linspace(60, 600, 28)
 
 # Generate Chapman layer background
 chapman = ChapmanLayerModel()
@@ -2526,7 +2528,9 @@ ne_grid = chapman.compute_3d_grid(lat, lon, alt,
                                    ssn=75.0)
 
 # Initialize filter
-filter = AutoNVISFilter(73, 73, 55, localization_radius_km=500.0)
+initial_state = np.append(ne_grid.ravel(), 75.0)
+initial_sqrt_cov = np.diag(0.3 * initial_state)
+filter = AutoNVISFilter(9, 9, 28, localization_radius_km=None)
 filter.initialize(lat, lon, alt, initial_state, initial_sqrt_cov)
 
 # Run cycle
@@ -2814,19 +2818,19 @@ A: SR-UKF guarantees positive semi-definite covariance matrices through Cholesky
 
 **Q: What's the computational cost compared to IRI-2020 alone?**
 
-A: IRI-2020 is ~1 second for a single profile. SR-UKF predict step is 5-6 minutes for full grid but provides data-driven corrections. The accuracy improvement (10-50% RMSE reduction) justifies the computational cost for operational forecasting.
+A: IRI-2020 is ~1 second for a single profile. An SR-UKF cycle takes about 5-15 seconds for the default live region and provides data-driven corrections. The accuracy improvement (10-50% RMSE reduction) justifies the computational cost for operational forecasting.
 
 **Q: Can this run on a Raspberry Pi?**
 
-A: No. The full grid requires ~2 GB RAM and multi-core CPU. A small research grid (20×20×20) could run on high-end single-board computers, but with reduced spatial resolution.
+A: It has not been tried. The default live region needs under 1 GB of RAM and about 5-15 seconds per cycle on 4 desktop cores, so a slower computer has room within the 15-minute cycle.
 
 **Q: How does this compare to NOAA's ionospheric models?**
 
-A: NOAA primarily uses empirical models (IRI, NeQuick) without real-time data assimilation. Auto-NVIS assimilates GNSS-TEC and ionosonde data for improved nowcasting accuracy, especially during disturbed conditions when empirical models fail.
+A: NOAA primarily uses empirical models (IRI, NeQuick) without real-time data assimilation. Auto-NVIS assimilates GPS TEC in a region around one site for improved nowcasting accuracy, especially during disturbed conditions when empirical models fail.
 
 **Q: What happens if GNSS-TEC data is unavailable?**
 
-A: The filter gracefully degrades to predict-only mode using the Chapman layer background model. Accuracy decreases but the system remains operational.
+A: The filter relaxes to the Chapman layer background model within a few hours, its published uncertainty grows, and every cycle logs that no TEC was used. The system keeps running.
 
 **Q: Is this useful for non-NVIS HF propagation?**
 
@@ -2861,7 +2865,7 @@ This ensures the system can handle real-world solar storms and production worklo
 
 ---
 
-**Status**: ✅ Production Ready (Filter Core + GNSS-TEC Ingestion + TEC/Propagation/Ray Tracer Displays + IONORT-Style Ray Tracing + Multi-Hop + Link Budget + Web Ray Tracer Dashboard + RTS Smoother + HDF5 Persistence + GIRO Integration + Ray-Traced TEC + Historical Validation + Vogler-Hoffmeyer Channel Model)
+**Status**: In development; the live filter is regional and uses GPS TEC only (Filter Core + Live TEC Assimilation + TEC/Propagation/Ray Tracer Displays + IONORT-Style Ray Tracing + Multi-Hop + Link Budget + Web Ray Tracer Dashboard + RTS Smoother + HDF5 Persistence + GIRO Integration + Ray-Traced TEC + Historical Validation + Vogler-Hoffmeyer Channel Model)
 **Last Updated**: March 16, 2026
 **Version**: 0.4.5
 **Next Milestone**: PHaRLAP Integration + Performance Optimization (Phases 17-18)

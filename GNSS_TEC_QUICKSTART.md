@@ -13,10 +13,19 @@
    export NTRIP_PASS="your_password"
    ```
 
-3. **Verify Configuration**
-   ```bash
-   cat config/production.yml | grep -A 5 ntrip
+3. **Set the Station and the Site** in `config/production.yml`
+   ```yaml
+   propagation:
+     tx_lat: 37.207294    # the site, here Kentland Farm, Virginia
+     tx_lon: -80.592056
+   data_sources:
+     ntrip_host: caster.example.org
+     ntrip_port: 2101
+     ntrip_mountpoint: STATION
    ```
+   The station must send GPS L1 and L2 observations (RTCM 1004 or 1074 to 1077)
+   and its position (1005 or 1006). If it sends no ephemerides (1019), set
+   `ntrip_ephemeris_mountpoint` to a stream that does.
 
 ## Running GNSS-TEC Ingestion
 
@@ -165,14 +174,14 @@ NTRIP authentication failed (401 Unauthorized)
 Connected to NTRIP stream but no TEC measurements published
 ```
 
-**Solution:**
-1. Check if station position is being received (Type 1005 message)
-2. Verify satellite positions are available (needs ephemeris)
-3. Lower elevation mask for testing:
-   ```python
-   # In tec_calculator.py, temporarily change:
-   MIN_ELEVATION_ANGLE = 5.0  # Instead of 10.0
-   ```
+**Solution:** the client logs once a minute what became of the satellites, for example
+```
+GNSS-TEC from STATION: 0 measurements published in the last minute; receiver bias -11.5 ± 17.1 TECU; not used: 344 receiver bias not settled, 60 low elevation
+```
+- `receiver bias not settled`: normal for about the first hour after a start
+- `no usable ephemeris`: no RTCM 1019 yet, or the station does not send it
+- `no station position yet`: the stream lacks RTCM 1005 and 1006
+- `incomplete L1/L2 data`: the station does not track L2 on those satellites
 
 ### CRC Errors
 
@@ -190,46 +199,20 @@ RTCM3 CRC check failed
 
 ### Integration with Filter
 
-The GNSS-TEC client is now publishing measurements to the message queue. To integrate with the SR-UKF filter:
+Run the assimilation service and the supervisor next to the ingestion service:
+```bash
+python3 -m src.assimilation.service
+python3 -m src.supervisor.main
+```
+Every cycle logs how many TEC observations it used. `curl http://localhost:50051/status` shows the last one.
 
-1. **Verify message queue is receiving data:**
-   ```bash
-   sudo rabbitmqctl list_queues | grep gnss_tec
-   ```
+### Without a Caster
 
-2. **Check filter orchestrator is running:**
-   ```bash
-   python3 -m src.supervisor.filter_orchestrator
-   ```
-
-3. **Monitor filter updates:**
-   ```bash
-   tail -f logs/supervisor/filter_orchestrator.log
-   ```
-
-### Production Deployment
-
-For production use, consider these enhancements:
-
-1. **Add pyrtcm library** for complete RTCM3 parsing:
-   ```bash
-   pip install pyrtcm
-   ```
-
-2. **Configure systemd service** (Linux):
-   ```bash
-   sudo systemctl enable autonvis-ingestion
-   sudo systemctl start autonvis-ingestion
-   ```
-
-3. **Set up monitoring alerts** for:
-   - Connection failures
-   - Low data rate
-   - Quality control rejections
-
-4. **Implement ephemeris handling** for satellite positions:
-   - Use IGS rapid ephemeris products
-   - Or compute from broadcast ephemeris in RTCM messages
+Replay a recorded RINEX 2 file with its navigation file, for example from a NOAA CORS station:
+```bash
+python3 scripts/replay_gnss_tec.py observations.26o navigation.26n
+```
+Then set `ntrip_host: localhost`, `ntrip_port: 2101` and `ntrip_mountpoint: REPLAY`.
 
 ## File Locations
 
@@ -237,14 +220,19 @@ For production use, consider these enhancements:
 - `src/ingestion/gnss/ntrip_client.py` - NTRIP client
 - `src/ingestion/gnss/rtcm3_parser.py` - RTCM3 parser
 - `src/ingestion/gnss/tec_calculator.py` - TEC calculation
+- `src/ingestion/gnss/gps_orbits.py` - Satellite positions
+- `src/ingestion/gnss/carrier_leveling.py` - Carrier-phase smoothing
+- `src/ingestion/gnss/receiver_bias.py` - Receiver calibration
 - `src/ingestion/gnss/gnss_tec_client.py` - Main client
+- `src/assimilation/service.py` - Assimilation service
 - `src/ingestion/main.py` - Ingestion orchestrator
 
 ### Configuration
 - `config/production.yml` - NTRIP settings
 
 ### Tests
-- `tests/unit/test_gnss_tec.py` - Unit tests
+- `tests/unit/test_gnss_tec.py`, `test_rtcm3_gps_decoding.py`, `test_gps_tec_calibration.py` - Ingestion
+- `tests/unit/test_regional_tec_filter.py`, `test_assimilation_service.py` - Assimilation
 
 ### Documentation
 - `docs/GNSS_TEC_IMPLEMENTATION.md` - Full implementation guide

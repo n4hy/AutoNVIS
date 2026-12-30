@@ -33,38 +33,41 @@ message = Message(
     data={
         # Grid metadata
         "cycle_id": "cycle_0042",
-        "grid_shape": [73, 73, 55],  # [n_lat, n_lon, n_alt]
+        "request_id": "5f0c...",  # Echoes the cycle trigger it answers
+        "grid_shape": [9, 9, 28],  # [n_lat, n_lon, n_alt], a region around the site
         "grid_timestamp_utc": "2026-02-14T02:30:00.000000Z",
 
         # Grid coordinates
-        "lat_min": -90.0,
-        "lat_max": 90.0,
-        "lat_step": 2.5,
-        "lon_min": -180.0,
-        "lon_max": 180.0,
-        "lon_step": 5.0,
+        "lat_min": 31.8,
+        "lat_max": 42.6,
+        "lat_step": 1.35,
+        "lon_min": -87.4,
+        "lon_max": -73.8,
+        "lon_step": 1.69,
         "alt_min_km": 60.0,
         "alt_max_km": 600.0,
-        "alt_step_km": 10.0,
+        "alt_step_km": 20.0,
 
         # Electron density grid (flattened to 1D array for JSON)
-        "ne_grid_flat": [1.2e11, 1.3e11, ...],  # 73*73*55 = 292,855 values
+        "ne_grid_flat": [1.2e11, 1.3e11, ...],  # 9*9*28 = 2,268 values
+        "ne_sigma_flat": [3.1e10, 3.3e10, ...],  # 1-sigma uncertainty, same order
         "ne_grid_units": "el/m^3",
         "ne_grid_encoding": "row_major",  # [lat][lon][alt] order
 
         # Filter state
         "effective_ssn": 120.5,  # Effective sunspot number
         "state_uncertainty": 1.23e10,  # trace(P)
-        "observations_used": 42,  # Number of obs assimilated
+        "observations_used": 6,  # Number of TEC observations assimilated
+        "tec_messages_received": 240,  # since the last cycle
+        "tec_rejected": {"low elevation": 2},  # by reason
+        "site_peak_forecast": 5.1e11,  # Peak density at the center before the update
+        "site_peak": 6.4e11,  # and after it
 
         # Space weather context
         "xray_flux_wm2": 1.5e-6,  # Current GOES X-ray flux
-        "ap_index": 12.0,  # Geomagnetic index
-        "f107_sfu": 150.0,  # Solar radio flux
 
         # Quality metrics
         "grid_quality": "good",  # "good", "fair", "poor", "stale"
-        "data_coverage": 0.85,  # Fraction of grid with observations
         "filter_converged": true
     }
 )
@@ -83,6 +86,7 @@ alt_min_km, alt_max_km, alt_step_km: float  # kilometers
 
 # Electron density
 ne_grid_flat: List[float]  # Flattened 3D array
+ne_sigma_flat: List[float]  # 1-sigma uncertainty
 ne_grid_units: str = "el/m^3"
 ne_grid_encoding: str = "row_major"  # [lat][lon][alt]
 
@@ -93,12 +97,9 @@ observations_used: int
 
 # Space weather
 xray_flux_wm2: float  # W/m²
-ap_index: float
-f107_sfu: float  # Solar flux units
 
 # Quality
 grid_quality: str  # Enum: "good", "fair", "poor", "stale"
-data_coverage: float  # 0.0 to 1.0
 filter_converged: bool
 ```
 
@@ -657,37 +658,13 @@ class SystemOrchestrator:
         # Add grid subscriber
         self.grid_subscriber = None
         if self.mq_client:
-            self.grid_subscriber = GridSubscriber(self.mq_client)
+            self.grid_subscriber = GridSubscriber()  # opens its own connection
             self.grid_subscriber.start()
 
-    async def _get_ionospheric_grid(self):
-        """
-        Get ionospheric grid from SR-UKF filter.
-
-        Now uses GridSubscriber to get grids from proc.grid_ready topic.
-        """
-        if self.grid_subscriber:
-            # Try to get grid from message queue
-            grid_data = await self.grid_subscriber.get_latest_grid(
-                max_age_seconds=1200.0,  # 20 minutes
-                timeout=30.0  # Wait up to 30 seconds
-            )
-
-            if grid_data is not None:
-                self.logger.info("Using grid from message queue")
-                self._ne_grid_cache = grid_data
-                return grid_data
-            else:
-                self.logger.warning("No fresh grid from message queue")
-
-        # Fallback to cached or placeholder
-        if self._ne_grid_cache is not None:
-            self.logger.info("Using cached grid")
-            return self._ne_grid_cache
-
-        # Last resort: create Chapman layer placeholder
-        self.logger.warning("Creating placeholder Chapman layer")
-        # ... existing Chapman layer code ...
+    async def invoke_assimilation(self):
+        # Publishes ctrl.cycle_trigger with a request_id, then waits for the
+        # grid that carries the same request_id
+        grid = await self.grid_subscriber.wait_for_request(request_id, timeout)
 ```
 
 ---
@@ -718,13 +695,7 @@ async def test_subscriber():
     """Test grid subscriber"""
     print("Starting grid subscriber test...")
 
-    config = get_config()
-    mq_client = MessageQueueClient(
-        host=config.services.rabbitmq_host,
-        port=config.services.rabbitmq_port
-    )
-
-    subscriber = GridSubscriber(mq_client)
+    subscriber = GridSubscriber()
     subscriber.start()
 
     print("Waiting for grid...")

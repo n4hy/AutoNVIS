@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
 from src.common.config import get_config
 from src.common.logging_config import setup_logging, ServiceLogger
-from src.common.message_queue import MessageQueueClient
+from src.common.message_queue import create_mq_client
 
 from src.supervisor.mode_controller import ModeController
 from src.supervisor.system_orchestrator import SystemOrchestrator
@@ -60,12 +60,7 @@ class SupervisorService:
 
         # Create shared message queue client
         try:
-            self.mq_client = MessageQueueClient(
-                host=self.config.services.rabbitmq_host,
-                port=self.config.services.rabbitmq_port,
-                username=self.config.services.rabbitmq_user,
-                password=self.config.services.rabbitmq_password
-            )
+            self.mq_client = create_mq_client(self.config)
             self.logger.info("Message queue client initialized")
 
         except Exception as e:
@@ -76,7 +71,8 @@ class SupervisorService:
             raise
 
         # Initialize components
-        self.mode_controller = ModeController(mq_client=self.mq_client)
+        # Publishes from its own consumer thread, so it opens its own connections
+        self.mode_controller = ModeController()
         self.orchestrator = SystemOrchestrator(mq_client=self.mq_client)
         self.health_monitor = HealthMonitor()
         self.alert_generator = AlertGenerator(mq_client=self.mq_client)
@@ -87,7 +83,7 @@ class SupervisorService:
         """Start all supervisor components"""
         self.logger.info("Starting supervisor components")
 
-        # Start mode controller (blocking, runs in background task)
+        # Start mode controller
         mode_task = asyncio.create_task(
             self.mode_controller.run(),
             name="mode_controller"

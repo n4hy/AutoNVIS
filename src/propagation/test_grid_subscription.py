@@ -12,8 +12,6 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
-from src.common.message_queue import MessageQueueClient
-from src.common.config import get_config
 from src.supervisor.grid_subscriber import GridSubscriber
 
 
@@ -24,23 +22,9 @@ async def test_async_retrieval():
     print("="*70)
     print()
 
-    # Load configuration
-    config = get_config()
-
-    # Create message queue client
-    print("Connecting to RabbitMQ...")
-    mq_client = MessageQueueClient(
-        host=config.services.rabbitmq_host,
-        port=config.services.rabbitmq_port,
-        username=config.services.rabbitmq_user,
-        password=config.services.rabbitmq_password
-    )
-    print(f"✅ Connected to {config.services.rabbitmq_host}:{config.services.rabbitmq_port}")
-    print()
-
     # Create grid subscriber
     print("Starting GridSubscriber...")
-    subscriber = GridSubscriber(mq_client)
+    subscriber = GridSubscriber()
     subscriber.start()
     print("✅ Subscriber started")
     print()
@@ -101,7 +85,6 @@ async def test_async_retrieval():
     finally:
         # Clean up
         subscriber.stop()
-        mq_client.close()
         print("\n✅ Test completed")
 
 
@@ -112,23 +95,9 @@ def test_sync_retrieval():
     print("="*70)
     print()
 
-    # Load configuration
-    config = get_config()
-
-    # Create message queue client
-    print("Connecting to RabbitMQ...")
-    mq_client = MessageQueueClient(
-        host=config.services.rabbitmq_host,
-        port=config.services.rabbitmq_port,
-        username=config.services.rabbitmq_user,
-        password=config.services.rabbitmq_password
-    )
-    print(f"✅ Connected")
-    print()
-
     # Create grid subscriber
     print("Starting GridSubscriber...")
-    subscriber = GridSubscriber(mq_client)
+    subscriber = GridSubscriber()
     subscriber.start()
     print("✅ Subscriber started")
     print()
@@ -159,7 +128,6 @@ def test_sync_retrieval():
 
     finally:
         subscriber.stop()
-        mq_client.close()
         print("\n✅ Test completed")
 
 

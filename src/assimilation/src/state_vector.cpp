@@ -41,6 +41,13 @@ Eigen::VectorXd StateVector::to_vector() const {
 }
 
 void StateVector::from_vector(const Eigen::VectorXd& vec) {
+    from_vector_unconstrained(vec);
+
+    // Apply constraints
+    apply_constraints();
+}
+
+void StateVector::from_vector_unconstrained(const Eigen::VectorXd& vec) {
     if (vec.size() != static_cast<Eigen::Index>(dimension())) {
         throw std::invalid_argument("Vector size mismatch");
     }
@@ -52,9 +59,6 @@ void StateVector::from_vector(const Eigen::VectorXd& vec) {
 
     // Extract R_eff
     reff_ = vec(n_grid());
-
-    // Apply constraints
-    apply_constraints();
 }
 
 double StateVector::get_ne(size_t i_lat, size_t i_lon, size_t i_alt) const {

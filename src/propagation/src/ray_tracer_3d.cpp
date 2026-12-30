@@ -255,7 +255,12 @@ double IonoGrid::electron_density(double lat, double lon, double alt) const {
     while (lon < lon_(0)) lon += 360.0;
     while (lon > lon_(lon_.size()-1)) lon -= 360.0;
 
-    // Clamp to grid boundaries
+    // Clamp to grid boundaries. A regional grid does not span all longitudes,
+    // so a longitude can still lie outside: take the nearer edge.
+    if (lon < lon_(0)) {
+        const double past_east = lon + 360.0 - lon_(lon_.size()-1);
+        lon = (lon_(0) - lon <= past_east) ? lon_(0) : lon_(lon_.size()-1);
+    }
     lat = std::clamp(lat, lat_(0), lat_(lat_.size()-1));
     alt = std::clamp(alt, alt_(0), alt_(alt_.size()-1));
 

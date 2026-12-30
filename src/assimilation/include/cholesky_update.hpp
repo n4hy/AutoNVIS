@@ -145,6 +145,19 @@ Eigen::MatrixXd stack_matrices(
 );
 
 /**
+ * @brief Add two covariances given as square-root factors
+ *
+ * @param S_a Factor of the first covariance (S_a * S_a^T)
+ * @param S_b Factor of the second covariance (S_b * S_b^T)
+ * @return Lower triangular L with positive diagonal such that
+ *         L * L^T = S_a * S_a^T + S_b * S_b^T
+ */
+Eigen::MatrixXd combine_sqrt(
+    const Eigen::MatrixXd& S_a,
+    const Eigen::MatrixXd& S_b
+);
+
+/**
  * @brief Verify positive definiteness of covariance
  *
  * Checks that all eigenvalues are positive

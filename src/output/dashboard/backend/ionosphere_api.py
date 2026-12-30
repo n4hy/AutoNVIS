@@ -70,6 +70,9 @@ def create_ionosphere_routes(state: DashboardState) -> APIRouter:
         # Convert numpy arrays to lists for JSON serialization
         return {
             'ne_grid': grid_data['ne_grid'].tolist(),
+            'ne_sigma': (
+                None if grid_data.get('ne_sigma') is None else grid_data['ne_sigma'].tolist()
+            ),
             'lat': grid_data['lat'].tolist(),
             'lon': grid_data['lon'].tolist(),
             'alt': grid_data['alt'].tolist(),

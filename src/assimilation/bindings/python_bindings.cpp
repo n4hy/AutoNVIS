@@ -82,6 +82,11 @@ PYBIND11_MODULE(autonvis_srukf, m) {
              py::arg("process_noise_std") = 1e10,
              "Create Gauss-Markov physics model")
 
+        .def("set_background", &GaussMarkovModel::set_background,
+             py::arg("background_from"),
+             py::arg("background_to"),
+             "Set the background state at the start and end of the next step")
+
         .def("name", &GaussMarkovModel::name);
 
     // ============================
@@ -89,7 +94,10 @@ PYBIND11_MODULE(autonvis_srukf, m) {
     // ============================
     py::class_<ObservationModel, std::shared_ptr<ObservationModel>>(m, "ObservationModel")
         .def("obs_dimension", &ObservationModel::obs_dimension,
-             "Get observation dimension");
+             "Get observation dimension")
+        .def("forward", &ObservationModel::forward,
+             py::arg("state"),
+             "Observation values predicted from a state");
 
     // ============================
     // TECObservationModel
@@ -105,14 +113,20 @@ PYBIND11_MODULE(autonvis_srukf, m) {
         .def_readwrite("tec_error", &TECObservationModel::TECMeasurement::tec_error);
 
     py::class_<TECObservationModel, ObservationModel, std::shared_ptr<TECObservationModel>>(m, "TECObservationModel")
-        .def(py::init<const std::vector<TECObservationModel::TECMeasurement>&,
-                      const std::vector<double>&,
-                      const std::vector<double>&,
-                      const std::vector<double>&>(),
+        .def(py::init([](const std::vector<TECObservationModel::TECMeasurement>& measurements,
+                         const std::vector<double>& lat_grid,
+                         const std::vector<double>& lon_grid,
+                         const std::vector<double>& alt_grid,
+                         double topside_scale_height_km) {
+                 return std::make_shared<TECObservationModel>(
+                     measurements, lat_grid, lon_grid, alt_grid,
+                     TECIntegrationMethod::LINEAR, topside_scale_height_km);
+             }),
              py::arg("measurements"),
              py::arg("lat_grid"),
              py::arg("lon_grid"),
              py::arg("alt_grid"),
+             py::arg("topside_scale_height_km") = 0.0,
              "Create TEC observation model");
 
     // ============================
@@ -225,6 +239,10 @@ PYBIND11_MODULE(autonvis_srukf, m) {
              py::arg("observations"),
              py::arg("obs_sqrt_cov"),
              "Update step: assimilate observations")
+
+        .def("predict_observation_stats", &SquareRootUKF::predict_observation_stats,
+             py::arg("obs_model"),
+             "Predicted mean and standard deviation of each observation")
 
         .def("get_state", &SquareRootUKF::get_state,
              py::return_value_policy::reference_internal,

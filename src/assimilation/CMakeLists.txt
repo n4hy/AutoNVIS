@@ -27,6 +27,7 @@ endif()
 # Include directories
 include_directories(
     ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/../propagation/include
     ${EIGEN3_INCLUDE_DIR}
 )
 
@@ -48,6 +49,7 @@ set(SOURCES
     src/observation_model.cpp
     src/nvis_observation_model.cpp
     models/gauss_markov.cpp
+    ../propagation/src/ray_tracer_3d.cpp
 )
 
 # Header files
@@ -80,10 +82,6 @@ if(Boost_FOUND)
     target_link_libraries(autonvis_assimilation ${Boost_LIBRARIES})
 endif()
 
-# Main executable (service)
-add_executable(assimilation_service main.cpp)
-target_link_libraries(assimilation_service autonvis_assimilation)
-
 # Tests
 enable_testing()
 
@@ -114,6 +112,5 @@ target_link_libraries(test_nvis_model autonvis_assimilation)
 add_test(NAME NVISModelTest COMMAND test_nvis_model)
 
 # Installation
-install(TARGETS assimilation_service DESTINATION bin)
 install(TARGETS autonvis_assimilation DESTINATION lib)
 install(DIRECTORY include/ DESTINATION include/autonvis)

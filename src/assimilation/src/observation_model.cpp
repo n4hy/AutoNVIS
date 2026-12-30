@@ -23,13 +23,15 @@ TECObservationModel::TECObservationModel(
     const std::vector<double>& lat_grid,
     const std::vector<double>& lon_grid,
     const std::vector<double>& alt_grid,
-    TECIntegrationMethod method
+    TECIntegrationMethod method,
+    double topside_scale_height_km
 )
     : measurements_(measurements)
     , lat_grid_(lat_grid)
     , lon_grid_(lon_grid)
     , alt_grid_(alt_grid)
     , method_(method)
+    , topside_scale_height_km_(topside_scale_height_km)
     , ray_tracer_(nullptr)
 {
 }
@@ -74,32 +76,25 @@ double TECObservationModel::compute_slant_tec_linear(
     const TECMeasurement& meas,
     const StateVector& state
 ) const {
-    // Linear (straight-line) TEC integration
-    // Uses ionospheric pierce point (IPP) model with thin shell approximation
+    // Electron density times slant factor, where the line crosses one altitude
+    auto slant_ne = [&](double alt) {
+        double lat, lon;
+        calculate_pierce_point(meas, alt, lat, lon);
+        return interpolate_ne(state, lat, lon, alt) *
+               calculate_slant_factor(meas.elevation, alt);
+    };
 
-    const size_t n_alt = alt_grid_.size();
-
-    // Calculate IPP at typical F-region height (350 km)
-    const double shell_alt = 350.0;
-    double ipp_lat, ipp_lon;
-    calculate_pierce_point(meas, shell_alt, ipp_lat, ipp_lon);
-
-    // Find nearest grid indices at IPP location
-    size_t i_lat = find_nearest_index(lat_grid_, ipp_lat);
-    size_t i_lon = find_nearest_index(lon_grid_, ipp_lon);
-
-    // Integrate vertically through altitude layers
-    double vtec = 0.0;  // Vertical TEC (electrons/m²)
-
-    for (size_t i_alt = 0; i_alt < n_alt - 1; ++i_alt) {
-        const double ne = state.get_ne(i_lat, i_lon, i_alt);  // electrons/m³
-        const double dh = (alt_grid_[i_alt + 1] - alt_grid_[i_alt]) * 1000.0;  // km to m
-        vtec += ne * dh;  // electrons/m²
+    double stec = 0.0;  // electrons/m²
+    double lower = slant_ne(alt_grid_.front());
+    for (size_t i_alt = 1; i_alt < alt_grid_.size(); ++i_alt) {
+        const double upper = slant_ne(alt_grid_[i_alt]);
+        const double dh = (alt_grid_[i_alt] - alt_grid_[i_alt - 1]) * 1000.0;  // km to m
+        stec += 0.5 * (lower + upper) * dh;
+        lower = upper;
     }
 
-    // Convert vertical TEC to slant TEC using obliquity factor
-    double slant_factor = calculate_slant_factor(meas.elevation, shell_alt);
-    double stec = vtec * slant_factor;
+    // Above the grid the density falls off exponentially from the top level
+    stec += lower * topside_scale_height_km_ * 1000.0;
 
     // Convert to TECU (1 TECU = 10^16 electrons/m²)
     return stec / TECU_TO_ELECTRONS_M2;
@@ -309,9 +304,9 @@ void TECObservationModel::calculate_pierce_point(
     ipp_lat = lat_ipp * rad2deg;
     ipp_lon = lon_ipp * rad2deg;
 
-    // Normalize longitude to [-180, 180]
-    while (ipp_lon > 180.0) ipp_lon -= 360.0;
-    while (ipp_lon < -180.0) ipp_lon += 360.0;
+    // Use the 360 degree turn nearest the grid, which may cross the date line
+    const double lon_mid = 0.5 * (lon_grid_.front() + lon_grid_.back());
+    ipp_lon -= 360.0 * std::round((ipp_lon - lon_mid) / 360.0);
 }
 
 double TECObservationModel::calculate_slant_factor(

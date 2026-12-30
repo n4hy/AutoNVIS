@@ -94,11 +94,16 @@ Eigen::MatrixXd SigmaPointGenerator::compute_sqrt_cov(
     const Eigen::VectorXd weights = get_cov_weights(L);
 
     // Compute covariance the simple way: P = sum w_i * (x_i - mean) * (x_i - mean)^T
-    Eigen::MatrixXd P = Eigen::MatrixXd::Zero(dim, dim);
+    // Points 1..2L share one weight, so their sum is a single matrix product
+    Eigen::MatrixXd dev(dim, n_points - 1);
+    for (size_t i = 1; i < n_points; ++i) {
+        dev.col(i - 1) = sigma_points[i] - mean;
+    }
+    const Eigen::VectorXd dev0 = sigma_points[0] - mean;
 
-    for (size_t i = 0; i < n_points; ++i) {
-        const Eigen::VectorXd dev = sigma_points[i] - mean;
-        P += weights(i) * dev * dev.transpose();
+    Eigen::MatrixXd P = weights(0) * dev0 * dev0.transpose();
+    if (n_points > 1) {
+        P.noalias() += weights(1) * dev * dev.transpose();
     }
 
     // Add small regularization to ensure positive definiteness

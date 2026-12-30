@@ -119,6 +119,31 @@ Eigen::MatrixXd stack_matrices(
     return stacked;
 }
 
+Eigen::MatrixXd combine_sqrt(
+    const Eigen::MatrixXd& S_a,
+    const Eigen::MatrixXd& S_b
+) {
+    const Eigen::Index n = S_a.rows();
+    if (S_b.rows() != n) {
+        throw std::invalid_argument("Row dimension mismatch");
+    }
+
+    // [S_a^T; S_b^T] = Q * R  =>  R^T * R = S_a * S_a^T + S_b * S_b^T
+    const Eigen::MatrixXd R = qr_decomposition(
+        stack_matrices(S_a.transpose(), S_b.transpose())
+    ).topRows(n);
+    Eigen::MatrixXd L = R.transpose();
+
+    // QR leaves the sign of each column free, but the downdate and the
+    // stability check both need a positive diagonal
+    for (Eigen::Index j = 0; j < n; ++j) {
+        if (L(j, j) < 0.0) {
+            L.col(j) = -L.col(j);
+        }
+    }
+    return L;
+}
+
 bool verify_positive_definite(
     const Eigen::MatrixXd& S,
     double min_eigenvalue

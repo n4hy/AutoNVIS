@@ -50,10 +50,8 @@ jobs:
       run: |
         mkdir -p build
         cd build
-        cmake ../src/assimilation
+        cmake ../src/assimilation/bindings
         make -j$(nproc)
-        cd ..
-        cp build/autonvis_srukf*.so src/assimilation/
 
     - name: Run unit tests
       run: |

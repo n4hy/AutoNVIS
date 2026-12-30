@@ -21,7 +21,14 @@ sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 from src.common.config import get_config
 from src.common.constants import M1_FLARE_THRESHOLD
 from src.common.logging_config import ServiceLogger, MetricsLogger
-from src.common.message_queue import MessageQueueClient, Topics, Message
+from src.common.message_queue import (
+    Message,
+    MessageQueueClient,
+    QueueConsumer,
+    Subscription,
+    Topics,
+    create_mq_client,
+)
 
 
 class OperationalMode(Enum):
@@ -300,25 +307,20 @@ class ModeController:
         self.logger.info("Mode controller starting")
 
         if self.mq_client is None:
-            config = get_config()
-            self.mq_client = MessageQueueClient(
-                host=config.services.rabbitmq_host,
-                port=config.services.rabbitmq_port,
-                username=config.services.rabbitmq_user,
-                password=config.services.rabbitmq_password
-            )
+            self.mq_client = create_mq_client()
 
-        # Subscribe to X-ray data
-        self.mq_client.subscribe(
-            topic_pattern=Topics.WX_XRAY,
-            callback=self.process_xray_data,
-            queue_name="mode_controller_xray"
+        # Consuming blocks, so it runs in a thread beside the event loop
+        consumer = QueueConsumer(
+            "mode_controller",
+            [Subscription(Topics.WX_XRAY, self.process_xray_data, "mode_controller_xray")]
         )
-
+        consumer.start()
         self.logger.info("Subscribed to X-ray data, monitoring for mode changes")
 
-        # Start consuming (blocking)
-        self.mq_client.start_consuming()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            consumer.stop()
 
     def get_status(self) -> Dict[str, Any]:
         """

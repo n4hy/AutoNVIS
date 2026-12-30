@@ -14,6 +14,7 @@
 #include <memory>
 #include <vector>
 #include <string>
+#include <utility>
 
 #include "state_vector.hpp"
 #include "sigma_points.hpp"
@@ -194,6 +195,16 @@ public:
     }
 
     /**
+     * @brief Observation values the current state predicts, before any noise
+     *
+     * @param obs_model Observation model
+     * @return Predicted mean and standard deviation of each observation
+     */
+    std::pair<Eigen::VectorXd, Eigen::VectorXd> predict_observation_stats(
+        const ObservationModel& obs_model
+    ) const;
+
+    /**
      * @brief Set process noise sqrt covariance
      */
     void set_process_noise(const Eigen::MatrixXd& process_sqrt_cov) {
@@ -225,6 +236,7 @@ private:
 
     // Statistics
     Statistics stats_;
+    double avg_nis_ratio_ = 1.0;  ///< Smoothed NIS / obs_dim, drives adaptive inflation
 
     // Adaptive inflation configuration
     AdaptiveInflationConfig inflation_config_;
